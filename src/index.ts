@@ -1,3 +1,8 @@
-// mini-adk の入口。第 1 回の時点では、まだ何も無い。
-// 第 2 回から、本物（@google/adk）と同じ名前の部品を、ここから 1 つずつ出していく。
-export {};
+// mini-adk の入口。本物（@google/adk）と同じ名前の部品を、回が進むごとに、ここから 1 つずつ出していく。
+
+// 第 2 回: モデルの口
+export type { Content, FunctionCall, FunctionResponse, GenerateContentConfig, Part } from './genai_types.ts';
+export { BaseLlm } from './models/base_llm.ts';
+export type { LlmRequest } from './models/llm_request.ts';
+export type { LlmResponse } from './models/llm_response.ts';
+export { ScriptedLlm } from './models/scripted_llm.ts';

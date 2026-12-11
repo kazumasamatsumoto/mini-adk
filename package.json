@@ -10,7 +10,8 @@
   },
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "ep02": "node examples/ep02.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"
