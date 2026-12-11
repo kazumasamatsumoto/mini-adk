@@ -1,0 +1,5 @@
+node_modules/
+dist/
+.DS_Store
+# 秘密情報は置かない
+.env*

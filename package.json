@@ -1,0 +1,23 @@
+{
+  "name": "mini-adk",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Google の Agent Development Kit（@google/adk）を、本物のソースを読みながら小さく作り直す練習",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
