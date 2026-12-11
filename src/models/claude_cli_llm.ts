@@ -1,4 +1,5 @@
 // 第 3 回: 手元の claude コマンドを、モデルとして呼ぶ（文章だけを返す所まで）。
+// 第 5 回: 関数呼び出しに対応した（宣言を指示文とスキーマに直して渡し、返事の functionCalls を functionCall の Part に戻す）。
 //
 // 本物であたる所は adk-js/core/src/models/google_llm.ts の class Gemini extends BaseLlm。
 // Gemini は API キーを受け取り（constructor。無ければ環境変数 GOOGLE_GENAI_API_KEY・GOOGLE_API_KEY・GEMINI_API_KEY を見る）、
@@ -13,8 +14,13 @@
 // 自分のマシンで自分が使う前提で、ほかの人に使わせるサービスにはしない。規約は変わることがあるので、使う前に自分で確かめる。
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { Content } from '../genai_types.ts';
+import type { Content, Part } from '../genai_types.ts';
 import { BaseLlm } from './base_llm.ts';
+import {
+  buildFunctionCallSchema,
+  buildFunctionSystemInstruction,
+  collectFunctionDeclarations,
+} from './claude_cli_functions.ts';
 import type { LlmRequest } from './llm_request.ts';
 import type { LlmResponse } from './llm_response.ts';
 
@@ -33,10 +39,14 @@ export interface ClaudeResult {
   /** 返事の文字列（--json-schema を付けたときは、JSON を文字列にしたもの） */
   result?: string;
   /** --json-schema のスキーマどおりに作られた、返事のオブジェクト */
-  structured_output?: { text?: string };
+  structured_output?: {
+    text?: string;
+    /** 関数呼び出しの列（第 5 回。宣言のある依頼のときだけ） */
+    functionCalls?: { name?: string; args?: Record<string, unknown> }[];
+  };
 }
 
-/** 返事の形を決めるスキーマ。この回は、文章（text）が 1 つだけ。関数呼び出しは第 5 回で足す */
+/** 返事の形を決めるスキーマ。文章（text）が 1 つだけ。宣言のある依頼では、buildFunctionCallSchema のものを使う */
 const TEXT_SCHEMA = {
   type: 'object',
   properties: { text: { type: 'string' } },
@@ -54,13 +64,15 @@ export interface ClaudeArgsParams {
   model: string;
   /** 指示文 */
   systemPrompt: string;
+  /** 返事のスキーマ（第 5 回）。省いたら、文章だけのスキーマ */
+  jsonSchema?: Record<string, unknown>;
 }
 
 /**
  * claude コマンドに渡す引数を組み立てる。
  * 入力（prompt）は -p のすぐ後ろに置く（claude --help では --tools <tools...> と、値をいくつも取れる形なので、そのすぐ後ろには置かない）。
  */
-export function buildClaudeArgs({ prompt, model, systemPrompt }: ClaudeArgsParams): string[] {
+export function buildClaudeArgs({ prompt, model, systemPrompt, jsonSchema = TEXT_SCHEMA }: ClaudeArgsParams): string[] {
   return [
     // -p: 画面を開かず、返事を標準出力に書いて終わる
     '-p', prompt,
@@ -77,7 +89,7 @@ export function buildClaudeArgs({ prompt, model, systemPrompt }: ClaudeArgsParam
     // 指示文を、まるごとこちらのものに置き換える
     '--system-prompt', systemPrompt,
     // 返事を、このスキーマどおりの JSON にさせる（structured_output に入って返る）
-    '--json-schema', JSON.stringify(TEXT_SCHEMA),
+    '--json-schema', JSON.stringify(jsonSchema),
   ];
 }
 
@@ -110,14 +122,24 @@ export function toLlmResponse(result: ClaudeResult): LlmResponse {
       errorMessage: result.result ?? '',
     };
   }
-  const text = result.structured_output?.text;
-  if (text === undefined) {
+  const output = result.structured_output;
+  if (output?.text === undefined) {
     return {
       errorCode: 'NO_STRUCTURED_OUTPUT',
       errorMessage: 'claude の出力に structured_output.text が無い',
     };
   }
-  return { content: { role: 'model', parts: [{ text }] } };
+  const functionCalls = output.functionCalls ?? [];
+  const parts: Part[] = [];
+  // 文章の Part。関数を呼ぶときの空の text は入れない
+  if (output.text !== '' || functionCalls.length === 0) {
+    parts.push({ text: output.text });
+  }
+  // 関数呼び出しを 1 つずつ functionCall の Part に（id は付けない）
+  for (const { name, args } of functionCalls) {
+    parts.push({ functionCall: { name, args } });
+  }
+  return { content: { role: 'model', parts } };
 }
 
 const execFileAsync = promisify(execFile);
@@ -125,8 +147,9 @@ const execFileAsync = promisify(execFile);
 /**
  * 本当に子プロセスを起動する関数。ClaudeCliLlm の runCommand の既定値。
  * 失敗（終了コード・壊れた JSON）と時間切れの扱いは、第 6 回で作る。
+ * 第 5 回から export する（実行例 examples/ep05.ts が、包んで標準出力を覗くため）。
  */
-const execCommand: RunCommand = async (command, args) => {
+export const execCommand: RunCommand = async (command, args) => {
   const running = execFileAsync(command, [...args], { maxBuffer: 16 * 1024 * 1024 });
   // 標準入力を閉じる。「入力はもう来ない」と子プロセスに伝える
   running.child.stdin?.end();
@@ -162,10 +185,19 @@ export class ClaudeCliLlm extends BaseLlm {
   override async *generateContentAsync(
     llmRequest: LlmRequest,
   ): AsyncGenerator<LlmResponse, void> {
+    const systemInstruction = llmRequest.config?.systemInstruction ?? DEFAULT_SYSTEM_PROMPT;
+    // 第 5 回: 依頼に入っている関数の宣言を集める（依頼そのものは書き換えない）
+    const declarations = collectFunctionDeclarations(llmRequest.config?.tools);
+    const hasFunctions = declarations.length > 0;
     const args = buildClaudeArgs({
       prompt: contentsToPrompt(llmRequest.contents),
       model: llmRequest.model ?? this.model,
-      systemPrompt: llmRequest.config?.systemInstruction ?? DEFAULT_SYSTEM_PROMPT,
+      // 宣言を、指示文に足す（本物の appendInstructions と同じく、空行で区切る）
+      systemPrompt: hasFunctions
+        ? `${systemInstruction}\n\n${buildFunctionSystemInstruction(declarations)}`
+        : systemInstruction,
+      // 宣言を、返事のスキーマにする（宣言が無ければ、第 3 回と同じ文章だけのスキーマ）
+      jsonSchema: hasFunctions ? buildFunctionCallSchema(declarations) : undefined,
     });
     // 子プロセスを起動し、終わるまで待って、標準出力（JSON の文字列）を受け取る
     const stdout = await this.runCommand(this.command, args);

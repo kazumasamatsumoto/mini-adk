@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit",
     "ep02": "node examples/ep02.ts",
     "ep03": "node examples/ep03.ts",
-    "ep04": "node examples/ep04.ts"
+    "ep04": "node examples/ep04.ts",
+    "ep05": "node examples/ep05.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"

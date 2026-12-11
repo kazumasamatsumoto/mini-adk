@@ -19,3 +19,11 @@ export { BaseTool } from './tools/base_tool.ts';
 export type { BaseToolParams, RunAsyncToolRequest, ToolProcessLlmRequest } from './tools/base_tool.ts';
 export { FunctionTool, zodObjectToSchema } from './tools/function_tool.ts';
 export type { ToolExecuteArgument, ToolExecuteFunction, ToolInputParameters, ToolOptions } from './tools/function_tool.ts';
+
+// 第 5 回: claude コマンドをモデルにする ②（関数の宣言を指示文とスキーマに直し、返事を関数呼び出しに戻す）
+export {
+  buildFunctionCallSchema,
+  buildFunctionSystemInstruction,
+  collectFunctionDeclarations,
+  toJsonSchema,
+} from './models/claude_cli_functions.ts';

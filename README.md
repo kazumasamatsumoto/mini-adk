@@ -26,6 +26,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep02` | 第 2 回 モデルの口 | `BaseLlm`・`LlmRequest`・`LlmResponse`・`Content` と `Part`・台本どおりに答える偽物のモデル `ScriptedLlm` |
 | `ep03` | 第 3 回 claude コマンドをモデルにする ① | `ClaudeCliLlm`（`BaseLlm` を継ぐ。手元の `claude` コマンドを子プロセスとして呼び、文章だけを返す）・引数を組み立てる `buildClaudeArgs`・JSON を `LlmResponse` に直す `toLlmResponse` |
 | `ep04` | 第 4 回 ツールを作る | `BaseTool`・`FunctionTool`（名前・説明・Zod のスキーマから、関数の宣言 `FunctionDeclaration` を作る）・宣言を `LlmRequest` に足す `processLlmRequest` と `registerToolDeclaration` |
+| `ep05` | 第 5 回 claude コマンドをモデルにする ② | `ClaudeCliLlm` の関数呼び出し対応（宣言を指示文と返事のスキーマに直して渡し、`structured_output` の `functionCalls` を `functionCall` の `Part` に戻す）・`collectFunctionDeclarations`・`buildFunctionSystemInstruction`・`toJsonSchema`・`buildFunctionCallSchema` |
 
 続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
 
@@ -151,8 +152,45 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 Zod v3 と、`@google/genai` の `Schema` を直接書いた `parameters`、ライブ用の `_callLive`、`isBaseTool`・`isFunctionTool`、道具の束（toolset）、
 `zodObjectToSchema` の中の `readOnly` の削除と数・長さの制約の直し。
 
-まだできないこと: 宣言は `LlmRequest` に入りましたが、`ClaudeCliLlm` はまだ `config.tools` を読みません。
+まだできないこと（第 4 回の時点）: 宣言は `LlmRequest` に入りましたが、`ClaudeCliLlm` はまだ `config.tools` を読みません。
 宣言を `claude` コマンドに伝え、返事を関数呼び出しに戻すのは第 5 回です。
+
+### 第 5 回 claude コマンドをモデルにする ②（`ep05`）
+
+`ClaudeCliLlm` が、関数の宣言（第 4 回で `LlmRequest` の `config.tools` に入れたもの）を読み、
+モデルの返事を関数呼び出し（`functionCall` の `Part`）に戻すようにしました。
+
+本物の `Gemini` は、宣言を `config.tools` に入れたまま API に渡し（`core/src/models/google_llm.ts` 300〜304 行）、
+返事の `candidate.content` をそのまま `LlmResponse` にします（`core/src/models/llm_response.ts` 176〜180 行）。
+Gemini には関数呼び出しの口があるので、`functionCall` の `Part` が、はじめから返事に入っています。
+`claude` コマンドは `--tools ""` で道具の口を閉じているので、宣言を**指示文**と**返事のスキーマ**に直して伝え、
+返ってきた `structured_output` を `functionCall` の `Part` に組み立て直します。呼ぶ側から見ると、Gemini と同じ形の `LlmResponse` が返ります。
+
+本物にも、口の無いモデルのための同じ考えの直し方があります。Gemma 3 用の `Gemma`（`core/src/models/gemma_llm.ts`）は、
+宣言を JSON にして指示文に足し（`moveFunctionCallsIntoSystemInstruction` → `buildGemmaFunctionSystemInstruction`）、
+返事の文章の中から JSON を探して `functionCall` の `Part` に置き換えます（`extractFunctionCallsFromResponse`）。
+mini-adk は `--json-schema` で返事の形を決められるので、文章の中から JSON を探す所がありません。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/models/claude_cli_functions.ts` の `collectFunctionDeclarations` | `config.tools` から宣言を全部集める | `gemma_llm.ts` の `moveFunctionCallsIntoSystemInstruction` の中の for 文（726〜736 行） |
+| 同じファイルの `buildFunctionSystemInstruction` | 宣言を JSON にして並べ、呼び方の決まりを書いた文章を作る | `gemma_llm.ts` の `buildGemmaFunctionSystemInstruction`（672〜689 行） |
+| 同じファイルの `toJsonSchema` | 宣言の引数の形（`type` が大文字）を、JSON Schema（小文字）に直す | 第 4 回の `zodObjectToSchema` が大文字にしたものを戻す |
+| 同じファイルの `buildFunctionCallSchema` | `--json-schema` に渡す返事のスキーマ（`text` と `functionCalls`。`functionCalls` の 1 つは、宣言ごとに `name` と `args` の形が決まる `anyOf`） | 本物には無い（Gemma は文章の中から JSON を探す） |
+| `src/models/claude_cli_llm.ts` の `generateContentAsync` | 宣言があれば、指示文に空行で区切って足し、返事のスキーマを差し替える。依頼そのものは書き換えない | `gemma_llm.ts` の `Gemma.generateContentAsync`（930〜951 行。依頼の写しを作ってから直す） |
+| 同じファイルの `toLlmResponse` | `structured_output.functionCalls` の 1 つ 1 つを `{ functionCall: { name, args } }` の `Part` に。`text` が空でなければ、その前に文章の `Part` | `gemma_llm.ts` の `extractFunctionCallsFromResponse`（789〜828 行）の `content.parts = [{functionCall}]` |
+| 同じファイルの `buildClaudeArgs` の `jsonSchema` | 返事のスキーマを渡せるようにした（省けば第 3 回と同じ文章だけのスキーマ） | — |
+| 同じファイルの `execCommand` | 子プロセスを起動する既定の関数を export した（実行例が包んで、標準出力を覗くため） | — |
+| `examples/ep05.ts` | 呼ぶ側の例（`npm run ep05`。モデルを 1 回呼ぶ。道具は動かさない） | `core/src/agents/llm_agent.ts` の `callLlmAsync`（`llm.generateContentAsync(...)` を呼び、`for await` で受け取る） |
+| `test/ep05_function_calls.test.ts` | 上の動きのテスト 18 個（`claude` は呼ばない） | — |
+
+関数呼び出しの `id` は付けません。本物でも、`id` の無い関数呼び出しには、エージェントの側が `adk-` で始まる `id` を付けます
+（`core/src/agents/llm_agent.ts` の `populateClientFunctionCallId(mergedEvent)` → `core/src/events/event.ts` 237〜243 行）。
+
+作らなかったもの: これまでのやり取りに入った関数呼び出しと関数の結果を、入力の文章に直す所
+（本物の Gemma では `convertContentPartsForGemma`。mini-adk の `contentsToPrompt` は、まだ文章の `Part` だけを読みます。道具を動かして結果を返すエージェントのループの回で作ります）、
+`config.tools` を消すこと（本物の Gemma は写しから消す。mini-adk は依頼を書き換えず、そもそも `config.tools` を `claude` に渡しません）、
+道具の名前が宣言にあるかの確かめ（スキーマの `enum` に任せています）。
 
 ## 使い方
 
@@ -165,6 +203,7 @@ $ npm run typecheck # tsc --noEmit
 $ npm run ep02      # 第 2 回の実行例（node examples/ep02.ts）
 $ npm run ep03      # 第 3 回の実行例（claude コマンドを 1 回呼ぶ。ログイン済みの claude が要る）
 $ npm run ep04      # 第 4 回の実行例（node examples/ep04.ts。モデルは呼ばない）
+$ npm run ep05      # 第 5 回の実行例（claude コマンドを 1 回呼ぶ。ログイン済みの claude が要る）
 ```
 
 ## 作り
