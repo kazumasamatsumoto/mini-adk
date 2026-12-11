@@ -6,3 +6,7 @@ export { BaseLlm } from './models/base_llm.ts';
 export type { LlmRequest } from './models/llm_request.ts';
 export type { LlmResponse } from './models/llm_response.ts';
 export { ScriptedLlm } from './models/scripted_llm.ts';
+
+// 第 3 回: claude コマンドをモデルにする ①（文章だけを返す所まで）
+export { ClaudeCliLlm, buildClaudeArgs, contentsToPrompt, toLlmResponse } from './models/claude_cli_llm.ts';
+export type { ClaudeArgsParams, ClaudeCliLlmParams, ClaudeResult, RunCommand } from './models/claude_cli_llm.ts';

@@ -24,6 +24,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 |---|---|---|
 | `ep01` | 第 1 回 概要 | 骨組みだけ（package.json・tsconfig.json・空の `src/index.ts`・入口のテスト 1 つ） |
 | `ep02` | 第 2 回 モデルの口 | `BaseLlm`・`LlmRequest`・`LlmResponse`・`Content` と `Part`・台本どおりに答える偽物のモデル `ScriptedLlm` |
+| `ep03` | 第 3 回 claude コマンドをモデルにする ① | `ClaudeCliLlm`（`BaseLlm` を継ぐ。手元の `claude` コマンドを子プロセスとして呼び、文章だけを返す）・引数を組み立てる `buildClaudeArgs`・JSON を `LlmResponse` に直す `toLlmResponse` |
 
 続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
 
@@ -51,6 +52,55 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 確かめたこと: `async *` の関数は、呼んだだけでは中身が動かず、`for await` が 1 つ目を取りに来て初めて動き出します
 （`npm run ep02` の 1 行目が「受け取った依頼は 0 件」になる）。
 
+### 第 3 回 claude コマンドをモデルにする ①（`ep03`）
+
+モデルの口（`BaseLlm`）の中身を、手元の公式の `claude` コマンドにしました。文章だけを返す所までです。
+呼ぶ側は第 2 回と同じ形（`generateContentAsync` に `LlmRequest` を渡し、`for await` で `LlmResponse` を受け取る）で、
+呼ばれる側の `ClaudeCliLlm` が、引数を組み立て、`claude` を子プロセスとして起動し、標準出力の JSON を `LlmResponse` に直して `yield` で返します。
+
+`ClaudeCliLlm` は API キーもログイン情報も持ちません（`constructor` に、キーを受け取る引数がありません）。
+渡すのは引数だけ、受け取るのは標準出力の JSON だけです。ログインしているのは `claude` コマンド自身です
+（`claude auth status` の `authMethod` で確かめられます）。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/models/claude_cli_llm.ts` の `ClaudeCliLlm` | `BaseLlm` を継ぐ。`generateContentAsync` が、引数を組み立てる → 子プロセスを起動する → JSON を `LlmResponse` に直す → `yield` | `core/src/models/google_llm.ts` の `class Gemini extends BaseLlm`（`generateContentAsync` のストリーミングでない枝: `generateContent` → `createLlmResponse` → `yield llmResponse`） |
+| 同じファイルの `buildClaudeArgs` | `claude` に渡す引数の列を作る（下の表） | `google_llm.ts` は、API に渡す `params`（`model`・`contents`・`config`）を作る |
+| 同じファイルの `contentsToPrompt` | 発言の列（`contents`）を、1 つの文字列の入力に直す | 本物は `contents` をそのまま API に渡す |
+| 同じファイルの `toLlmResponse` | JSON の `structured_output.text` を `LlmResponse` の `content` に、`is_error` なら `errorCode`・`errorMessage` に | `core/src/models/llm_response.ts` の `createLlmResponse` |
+| 同じファイルの `RunCommand` | 子プロセスを起動する関数の型。`ClaudeCliLlm` に渡して差し替えられる（テストでは偽物を渡し、`claude` を呼ばない） | — |
+| `examples/ep03.ts` | 呼ぶ側の例（`npm run ep03`。モデルを 1 回呼ぶ） | `core/src/agents/llm_agent.ts` の `callLlmAsync` |
+| `test/ep03_claude_cli_llm.test.ts` | 上の動きのテスト 15 個（`claude` は呼ばない） | — |
+
+`claude` に渡す引数（`buildClaudeArgs`）:
+
+| 引数 | 意味 |
+|---|---|
+| `-p <入力>` | 画面を開かず、返事を標準出力に書いて終わる |
+| `--model haiku` | どのモデルで答えるか |
+| `--output-format json` | 返事の文章だけでなく、結果・使用量などをまとめた JSON を 1 つ書かせる |
+| `--tools ""` | 組み込みの道具を 1 つも渡さない |
+| `--strict-mcp-config` | 設定にある MCP サーバーをつながない |
+| `--setting-sources ""` | ユーザー・プロジェクト・ローカルの設定ファイルを読まない |
+| `--system-prompt <指示>` | 指示文を、こちらのものにする |
+| `--json-schema <スキーマ>` | 返事を、スキーマどおりの JSON にさせる（JSON の `structured_output` に入って返る） |
+
+確かめたこと（claude 2.1.339・haiku で、同じ質問を 1 回ずつ。数字は、返ってきた JSON の `usage` の
+`input_tokens`＋`cache_creation_input_tokens`＋`cache_read_input_tokens`。環境によって変わります）:
+
+| 呼び方 | 読み込んだトークン |
+|---|---|
+| 上の引数を全部付ける | 1,105 |
+| `--system-prompt` を外す | 4,317 |
+| `--tools ""` を外す | 33,327 |
+| `--strict-mcp-config` と `--setting-sources ""` を外す | 997,192（うち `cache_creation_input_tokens` が 503,924） |
+
+作らなかったもの: 関数呼び出し（第 5 回）、子プロセスの失敗・時間切れ・`abortSignal`・使用量（第 6 回）、ストリーミング、
+本物の `LLMRegistry`（モデルの名前からクラスを探す登録簿。`core/src/models/registry.ts`）。
+
+規約の注意: 公式のコマンドをそのまま呼ぶだけです。ログイン情報（トークンなど）を取り出したり、ほかの道具に渡したりしません。
+自分のマシンで自分が使う前提で、ほかの人に使わせるサービスにはしません。規約は変わることがあるので、使う前に自分で確かめてください。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -60,6 +110,7 @@ $ npm install
 $ npm test          # vitest
 $ npm run typecheck # tsc --noEmit
 $ npm run ep02      # 第 2 回の実行例（node examples/ep02.ts）
+$ npm run ep03      # 第 3 回の実行例（claude コマンドを 1 回呼ぶ。ログイン済みの claude が要る）
 ```
 
 ## 作り
@@ -69,7 +120,8 @@ $ npm run ep02      # 第 2 回の実行例（node examples/ep02.ts）
 - 実行例は、Node.js が TypeScript の型を外してそのまま動かす（`node examples/ep02.ts`）。そのため import は `./base_llm.ts` のように `.ts` まで書く
   （tsconfig.json の `allowImportingTsExtensions`）。
 - `src/index.ts` … 入口。回が進むごとに、ここから部品を出す。
-- `src/models/` … モデルの口（`BaseLlm`）と、渡すもの・返るもの。
+- `src/models/` … モデルの口（`BaseLlm`）と、渡すもの・返るもの。偽物のモデル（`ScriptedLlm`）と、`claude` コマンドを呼ぶモデル（`ClaudeCliLlm`）。
+- `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため。
 - `examples/` … 回ごとの実行例。
 - `test/` … 回ごとのテスト。
 
