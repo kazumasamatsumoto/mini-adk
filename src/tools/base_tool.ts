@@ -1,0 +1,81 @@
+// 第 4 回: 道具（ツール）の土台。
+// 本物では adk-js/core/src/tools/base_tool.ts の abstract class BaseTool（70〜182 行）。
+//
+// 道具は、モデルが「これを動かしてほしい」と頼める関数のこと。道具には仕事が 2 つある。
+//   1. モデルに自分を知らせる … 名前・説明・引数の形を書いた「関数の宣言」を、モデルへの依頼（LlmRequest）に足す（processLlmRequest）
+//   2. 頼まれたら動く … モデルが作った引数を受け取って、結果を返す（runAsync）
+// この回で追うのは 1。2 を呼ぶ側（エージェントのループ）は第 7 回で作る。
+import type { FunctionDeclaration } from '../genai_types.ts';
+import { registerToolDeclaration } from '../models/llm_request.ts';
+import type { LlmRequest } from '../models/llm_request.ts';
+
+/**
+ * runAsync に渡すもの。args は、モデルが作った引数。
+ * 本物には toolContext（道具に渡す文脈。agents/context.ts の Context）もある。Context は第 12 回で作る。
+ */
+export interface RunAsyncToolRequest {
+  args: Record<string, unknown>;
+}
+
+/**
+ * processLlmRequest に渡すもの。llmRequest は、これからモデルに送る依頼。
+ * 本物には toolContext もある（上と同じ理由で、まだ無い）。
+ */
+export interface ToolProcessLlmRequest {
+  llmRequest: LlmRequest;
+}
+
+/** BaseTool の constructor に渡すもの。本物には isLongRunning・customMetadata もある */
+export interface BaseToolParams {
+  name: string;
+  description: string;
+}
+
+/** すべての道具の親。FunctionTool は、これを継ぐ */
+export abstract class BaseTool {
+  /** 道具の名前。モデルは、この名前で道具を呼ぶ */
+  readonly name: string;
+  /** 道具の説明。モデルは、これを読んで、いつ使うかを決める */
+  readonly description: string;
+
+  constructor(params: BaseToolParams) {
+    this.name = params.name;
+    this.description = params.description;
+  }
+
+  /**
+   * この道具の「関数の宣言」を返す。子のクラスが上書きする。
+   * undefined を返す道具は、LlmRequest に宣言を足さない
+   * （本物では、Gemini に組み込みの Google 検索のように、手元で宣言を作らない道具がそうなる）。
+   */
+  _getDeclaration(): FunctionDeclaration | undefined {
+    return undefined;
+  }
+
+  /** 道具を動かす。子のクラスが中身を書く */
+  abstract runAsync(request: RunAsyncToolRequest): Promise<unknown>;
+
+  /**
+   * モデルに送る前の依頼（LlmRequest）に、この道具を足す。
+   * 本物で呼ぶ側は、agents/llm_agent.ts の runOneStepAsync の中の `await tool.processLlmRequest({toolContext, llmRequest})`（2666 行）。
+   *
+   * 本物との違い: 本物は、同じ名前で先に入っているのが「モデルの中で動く道具」（in-model tool）なら、
+   * エラーにせず置き換える（base_tool.ts 162〜167 行）。mini-adk にはその種類の道具が無いので、同じ名前は、いつもエラー。
+   */
+  async processLlmRequest({ llmRequest }: ToolProcessLlmRequest): Promise<void> {
+    const functionDeclaration = this._getDeclaration();
+    if (!functionDeclaration) {
+      return;
+    }
+
+    if (llmRequest.toolsDict && Object.hasOwn(llmRequest.toolsDict, this.name)) {
+      throw new Error(`Duplicate tool name: ${this.name}`);
+    }
+
+    registerToolDeclaration({
+      llmRequest,
+      tool: this,
+      declaration: functionDeclaration,
+    });
+  }
+}

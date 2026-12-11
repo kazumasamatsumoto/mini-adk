@@ -31,7 +31,45 @@ export interface Content {
   parts?: Part[];
 }
 
-/** モデルへの追加の設定。本物には温度や道具の宣言など多くの項目があるが、今は指示文だけ */
+/** モデルへの追加の設定。本物には温度など多くの項目があるが、今は指示文と、道具の宣言（第 4 回）だけ */
 export interface GenerateContentConfig {
   systemInstruction?: string;
+  /** モデルに知らせる道具。関数の宣言は、この中の functionDeclarations に並ぶ */
+  tools?: Tool[];
+}
+
+// 第 4 回: 道具（ツール）をモデルに知らせるための型。これも、本物は @google/genai のものを使う
+// （adk-js/core/src/tools/base_tool.ts の先頭の import {FunctionDeclaration} from '@google/genai'）。
+
+/**
+ * 値の形を書いたもの（JSON Schema に近い）。関数の宣言の、引数の形に使う。
+ * type は、本物（Gemini）の書き方に合わせて大文字（'OBJECT'・'STRING'・'NUMBER'・'INTEGER'・'BOOLEAN'・'ARRAY'）。
+ * 本物の Schema には、ほかにも多くの項目がある。
+ */
+export interface Schema {
+  type?: string;
+  description?: string;
+  /** type が 'OBJECT' のとき: 項目の名前 → その形 */
+  properties?: Record<string, Schema>;
+  /** type が 'OBJECT' のとき: 省けない項目の名前 */
+  required?: string[];
+  /** type が 'ARRAY' のとき: 要素の形 */
+  items?: Schema;
+  /** 取れる値が決まっているとき: その値の列 */
+  enum?: string[];
+}
+
+/**
+ * 関数の宣言。モデルに「こういう名前の道具があり、こういう引数で呼べる」と知らせるもの。
+ * モデルは、これを読んで、関数呼び出し（FunctionCall）の name と args を作る。
+ */
+export interface FunctionDeclaration {
+  name?: string;
+  description?: string;
+  parameters?: Schema;
+}
+
+/** モデルに渡す道具のまとまり。関数の宣言は functionDeclarations の列に入る */
+export interface Tool {
+  functionDeclarations?: FunctionDeclaration[];
 }

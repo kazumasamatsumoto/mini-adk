@@ -10,3 +10,12 @@ export { ScriptedLlm } from './models/scripted_llm.ts';
 // 第 3 回: claude コマンドをモデルにする ①（文章だけを返す所まで）
 export { ClaudeCliLlm, buildClaudeArgs, contentsToPrompt, toLlmResponse } from './models/claude_cli_llm.ts';
 export type { ClaudeArgsParams, ClaudeCliLlmParams, ClaudeResult, RunCommand } from './models/claude_cli_llm.ts';
+
+// 第 4 回: ツールを作る（関数の宣言を作って、LlmRequest に足す所まで）
+export type { FunctionDeclaration, Schema, Tool } from './genai_types.ts';
+export { registerTool, registerToolDeclaration } from './models/llm_request.ts';
+export type { RegisterToolDeclarationParams } from './models/llm_request.ts';
+export { BaseTool } from './tools/base_tool.ts';
+export type { BaseToolParams, RunAsyncToolRequest, ToolProcessLlmRequest } from './tools/base_tool.ts';
+export { FunctionTool, zodObjectToSchema } from './tools/function_tool.ts';
+export type { ToolExecuteArgument, ToolExecuteFunction, ToolInputParameters, ToolOptions } from './tools/function_tool.ts';

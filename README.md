@@ -25,6 +25,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep01` | 第 1 回 概要 | 骨組みだけ（package.json・tsconfig.json・空の `src/index.ts`・入口のテスト 1 つ） |
 | `ep02` | 第 2 回 モデルの口 | `BaseLlm`・`LlmRequest`・`LlmResponse`・`Content` と `Part`・台本どおりに答える偽物のモデル `ScriptedLlm` |
 | `ep03` | 第 3 回 claude コマンドをモデルにする ① | `ClaudeCliLlm`（`BaseLlm` を継ぐ。手元の `claude` コマンドを子プロセスとして呼び、文章だけを返す）・引数を組み立てる `buildClaudeArgs`・JSON を `LlmResponse` に直す `toLlmResponse` |
+| `ep04` | 第 4 回 ツールを作る | `BaseTool`・`FunctionTool`（名前・説明・Zod のスキーマから、関数の宣言 `FunctionDeclaration` を作る）・宣言を `LlmRequest` に足す `processLlmRequest` と `registerToolDeclaration` |
 
 続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
 
@@ -46,7 +47,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `test/ep02_models.test.ts` | 上の動きのテスト 9 個 | — |
 
 作らなかったもの: `BaseLlm` の `connect`（ライブ接続）・`supportedModels`・`maybeAppendUserContent`・`isBaseLlm`、
-`LlmRequest` の `toolsDict`（第 4 回で作る）・`liveConnectConfig`・キャッシュの設定、
+`LlmRequest` の `toolsDict`（第 4 回で作った）・`liveConnectConfig`・キャッシュの設定、
 `LlmResponse` の `partial`・`turnComplete`・`usageMetadata`・`finishReason` など。
 
 確かめたこと: `async *` の関数は、呼んだだけでは中身が動かず、`for await` が 1 つ目を取りに来て初めて動き出します
@@ -101,6 +102,58 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 規約の注意: 公式のコマンドをそのまま呼ぶだけです。ログイン情報（トークンなど）を取り出したり、ほかの道具に渡したりしません。
 自分のマシンで自分が使う前提で、ほかの人に使わせるサービスにはしません。規約は変わることがあるので、使う前に自分で確かめてください。
 
+### 第 4 回 ツールを作る（`ep04`）
+
+道具（ツール）を作りました。道具は、モデルが「これを動かしてほしい」と頼める関数です。
+モデルは TypeScript の関数を直接は見られないので、名前・説明・引数の形を書いた「関数の宣言」（`FunctionDeclaration`）を、
+モデルへの依頼（`LlmRequest`）に入れて知らせます。この回は、宣言を作って `LlmRequest` に足す所までです（モデルは呼びません）。
+
+呼ぶ側が `tool.processLlmRequest({ llmRequest })` を呼ぶと、呼ばれる側の `BaseTool.processLlmRequest` が
+`this._getDeclaration()` で宣言を作り（`FunctionTool` が、Zod のスキーマを `toSchema` → `zodObjectToSchema` で直す）、
+`registerToolDeclaration` が、道具そのものを `llmRequest.toolsDict` に、宣言を `llmRequest.config.tools` に足します。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/tools/base_tool.ts` | `abstract class BaseTool`（`name`・`description`・`_getDeclaration`・`runAsync`・`processLlmRequest`） | `core/src/tools/base_tool.ts` の `abstract class BaseTool`（70〜182 行） |
+| `src/tools/function_tool.ts` の `FunctionTool` | `BaseTool` を継ぐ。`_getDeclaration` が宣言を作り、`runAsync` が引数を Zod で確かめてから `execute` を呼ぶ | `core/src/tools/function_tool.ts` の `class FunctionTool`（225 行〜）の `constructor`・`_getDeclaration`・`runAsync`・`validateArgs` |
+| 同じファイルの `toSchema`・`zodObjectToSchema` | Zod のオブジェクトのスキーマを、宣言に入れる `Schema` に直す（Zod の `toJSONSchema` を使い、`additionalProperties` を消し、`type` を大文字にする） | `function_tool.ts` の `toSchema`（137〜149 行）、`core/src/utils/simple_zod_to_json.ts` の `zodObjectToSchema` の Zod v4 の枝（136〜171 行） |
+| `src/models/llm_request.ts` の `toolsDict`・`registerToolDeclaration`・`registerTool` | 道具そのものを `toolsDict` に、宣言を `config.tools` の `functionDeclarations` に足す | `core/src/models/llm_request.ts` の `toolsDict`（51 行）・`registerToolDeclaration`（425〜448 行）・`registerTool`（454〜464 行） |
+| `src/genai_types.ts` の `FunctionDeclaration`・`Schema`・`Tool`、`GenerateContentConfig.tools` | 宣言と、その入れ物の型 | 本物は `@google/genai` の型をそのまま使う |
+| `examples/ep04.ts` | 呼ぶ側の例（`npm run ep04`。モデルは呼ばない） | `core/src/agents/llm_agent.ts` の `runOneStepAsync` の中の、道具を 1 つずつ回す for 文の `await tool.processLlmRequest({toolContext, llmRequest})`（2665〜2666 行） |
+| `test/ep04_function_tool.test.ts` | 上の動きのテスト 19 個 | — |
+
+`npm run ep04` で足される宣言:
+
+```json
+{
+  "name": "get_weather",
+  "description": "都市の今の天気を返す。",
+  "parameters": {
+    "type": "OBJECT",
+    "properties": {
+      "city": { "type": "STRING", "description": "都市の名前。例: 東京" }
+    },
+    "required": ["city"]
+  }
+}
+```
+
+本物との違い:
+
+- `LlmRequest.toolsDict` は、本物では省けません。mini-adk は、道具を使わない第 2 回・第 3 回の依頼がそのまま書けるように、省けるようにしました
+  （省いた依頼に道具を足すときは、`registerToolDeclaration` が `Object.create(null)` で作ります）。
+- 同じ名前の道具を 2 回足すと、いつも `Duplicate tool name: <名前>` のエラーにします。本物は、先に入っているのが
+  「モデルの中で動く道具」（in-model tool）のときだけ、エラーにせず置き換えます。
+- `runAsync` のエラーの文は、`Error in tool '<名前>': ` に、もとのエラーの `message` を続けたものです。本物は `formatError` で文にします。
+
+作らなかったもの: 道具に渡す文脈（`toolContext`。第 12 回）、`runAsync` を呼ぶ側（エージェントのループ。第 7 回）、
+`ToolOptions` の `response`（戻り値のスキーマ）・`isLongRunning`・`customMetadata`・`requireConfirmation`（人の確認）、
+Zod v3 と、`@google/genai` の `Schema` を直接書いた `parameters`、ライブ用の `_callLive`、`isBaseTool`・`isFunctionTool`、道具の束（toolset）、
+`zodObjectToSchema` の中の `readOnly` の削除と数・長さの制約の直し。
+
+まだできないこと: 宣言は `LlmRequest` に入りましたが、`ClaudeCliLlm` はまだ `config.tools` を読みません。
+宣言を `claude` コマンドに伝え、返事を関数呼び出しに戻すのは第 5 回です。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -111,16 +164,18 @@ $ npm test          # vitest
 $ npm run typecheck # tsc --noEmit
 $ npm run ep02      # 第 2 回の実行例（node examples/ep02.ts）
 $ npm run ep03      # 第 3 回の実行例（claude コマンドを 1 回呼ぶ。ログイン済みの claude が要る）
+$ npm run ep04      # 第 4 回の実行例（node examples/ep04.ts。モデルは呼ばない）
 ```
 
 ## 作り
 
 - TypeScript（ESM、`"type": "module"`）。ビルドはせず、型の確認は `tsc --noEmit`、実行は vitest。
-- スキーマは [zod](https://zod.dev/)。
+- スキーマは [zod](https://zod.dev/)（v4）。第 4 回から、道具の引数の形に使う。
 - 実行例は、Node.js が TypeScript の型を外してそのまま動かす（`node examples/ep02.ts`）。そのため import は `./base_llm.ts` のように `.ts` まで書く
   （tsconfig.json の `allowImportingTsExtensions`）。
 - `src/index.ts` … 入口。回が進むごとに、ここから部品を出す。
 - `src/models/` … モデルの口（`BaseLlm`）と、渡すもの・返るもの。偽物のモデル（`ScriptedLlm`）と、`claude` コマンドを呼ぶモデル（`ClaudeCliLlm`）。
+- `src/tools/` … 道具の土台（`BaseTool`）と、関数を道具にする `FunctionTool`。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため。
 - `examples/` … 回ごとの実行例。
 - `test/` … 回ごとのテスト。
