@@ -1,20 +1,81 @@
 // 第 7 回: エージェントのループが流す「出来事」と、ループを止めるかを決める isFinalResponse。
-// 本物では adk-js/core/src/events/event.ts の interface Event・isFinalResponse（191〜207 行）・
-// getFunctionCalls（212〜223 行）・populateClientFunctionCallId（237〜243 行）・getFunctionResponses（248〜259 行）。
+// 第 8 回: 出来事に id・invocationId・actions（EventActions）・timestamp などを足し、作る関数 createEvent を作った。
+// 本物では adk-js/core/src/events/event.ts の interface Event（76〜159 行）・createEvent（174〜186 行）・
+// isFinalResponse（191〜207 行）・getFunctionCalls（212〜223 行）・populateClientFunctionCallId（237〜243 行）・
+// getFunctionResponses（248〜259 行）・createNewEventId（372〜387 行）。
 import { randomUUID } from 'node:crypto';
 import type { FunctionCall, FunctionResponse } from '../genai_types.ts';
 import type { LlmResponse } from '../models/llm_response.ts';
+import { createEventActions } from './event_actions.ts';
+import type { EventActions } from './event_actions.ts';
 
 /**
- * 出来事 1 つ。モデルの返事（LlmResponse）に、誰の出来事か（author）を足したもの。
+ * 出来事 1 つ。モデルの返事（LlmResponse）に、誰の・いつの・どの実行の出来事かと、「したこと」（actions）を足したもの。
  * 本物の Event も LlmResponse を継いでいる（interface Event extends LlmResponse）。
  *
- * 本物にあって、まだ作っていない項目（第 8 回で作る）:
- * id・invocationId・timestamp・actions（EventActions）・branch・longRunningToolIds など。作る関数 createEvent も第 8 回。
+ * 本物にあって、まだ作っていない項目: 印の記号（EVENT_SIGNATURE_SYMBOL と isEvent）・
+ * ワークフロー用の output・route・nodeInfo・isolationScope。
  */
 export interface Event extends LlmResponse {
-  /** 誰の出来事か。モデルの返事も、道具の結果も、エージェントの名前（本物の toolEventAuthor と同じ） */
-  author: string;
+  /** 出来事の id。createEvent が英数字 8 文字で付ける */
+  id: string;
+
+  /** どの実行（1 回の runAsync）の出来事か。1 回の実行の出来事は、みな同じ値 */
+  invocationId: string;
+
+  /** 誰の出来事か。'user' か、エージェントの名前（道具の結果も、エージェントの名前） */
+  author?: string;
+
+  /** この出来事で「したこと」（状態の変更・止めてよい・渡す先など） */
+  actions: EventActions;
+
+  /** 長く動く道具の関数呼び出しの id。mini-adk には長く動く道具が無いので、いつも空 */
+  longRunningToolIds?: string[];
+
+  /** 枝（agent_1.agent_2 のような形）。サブエージェントの回で使う */
+  branch?: string;
+
+  /** 出来事の時刻（1970 年からのミリ秒。Date.now()） */
+  timestamp: number;
+}
+
+/** createEvent に渡すもの。どの項目も省ける。actions も一部だけでよい */
+export interface CreateEventParams extends Omit<Partial<Event>, 'actions'> {
+  actions?: Partial<EventActions>;
+}
+
+/**
+ * 出来事を作る。渡したものを広げ、無い項目を埋める:
+ * id が無ければ新しく作り、invocationId は空文字、actions は createEventActions で入れ物をそろえ、timestamp は今の時刻。
+ */
+export function createEvent(params: CreateEventParams = {}): Event {
+  return {
+    ...params,
+    id: params.id || createNewEventId(),
+    invocationId: params.invocationId || '',
+    author: params.author,
+    actions: createEventActions(params.actions),
+    longRunningToolIds: params.longRunningToolIds || [],
+    branch: params.branch,
+    timestamp: params.timestamp || Date.now(),
+  };
+}
+
+/**
+ * これが最後の答えか。
+ * 道具が「この出来事で止めてよい」（actions.skipSummarization）と書いたか、長く動く道具を待っているなら、最後の答え。
+ * そうでなければ、関数呼び出しも関数の結果も無いとき、最後の答え（ループを止める）。
+ * 本物は、ほかに認証の頼み（requestedAuthConfigs）・partial（ストリーミングの途中）・コードの実行結果も見る（191〜207 行）。
+ */
+export function isFinalResponse(event: Event): boolean {
+  if (
+    event.actions.skipSummarization ||
+    (event.longRunningToolIds && event.longRunningToolIds.length > 0)
+  ) {
+    return true;
+  }
+
+  return getFunctionCalls(event).length === 0 && getFunctionResponses(event).length === 0;
 }
 
 /** 出来事の中の関数呼び出しを、parts の順に全部取り出す */
@@ -43,15 +104,6 @@ export function getFunctionResponses(event: Event): FunctionResponse[] {
   return funcResponses;
 }
 
-/**
- * これが最後の答えか。関数呼び出しも関数の結果も無ければ、最後の答え（ループを止める）。
- * 本物は、ほかに partial（ストリーミングの途中）・skipSummarization・長く動く道具・認証の頼み・
- * コードの実行結果も見る（191〜207 行）。mini-adk には、まだそれらが無い。
- */
-export function isFinalResponse(event: Event): boolean {
-  return getFunctionCalls(event).length === 0 && getFunctionResponses(event).length === 0;
-}
-
 /** 本物と同じ、手元で付ける id の頭 */
 export const AF_FUNCTION_CALL_ID_PREFIX = 'adk-';
 
@@ -70,4 +122,24 @@ export function populateClientFunctionCallId(modelResponseEvent: Event): void {
       functionCall.id = generateClientFunctionCallId();
     }
   }
+}
+
+const ASCII_LETTERS_AND_NUMBERS =
+  'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+
+/**
+ * 出来事の新しい id（英数字 8 文字）。
+ * 本物は、setIdProvider で id の作り方を差し替えられる（utils/id_provider.ts の newIdOr）。mini-adk は差し替えない。
+ */
+export function createNewEventId(): string {
+  let id = '';
+
+  for (let i = 0; i < 8; i++) {
+    id +=
+      ASCII_LETTERS_AND_NUMBERS[
+        Math.floor(Math.random() * ASCII_LETTERS_AND_NUMBERS.length)
+      ];
+  }
+
+  return id;
 }

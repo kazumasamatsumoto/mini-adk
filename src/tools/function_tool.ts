@@ -5,6 +5,7 @@
 // TypeScript の型は、動かすときには消えている。だから、関数の引数の形を、あとからモデルに教えることはできない。
 // そこで、引数の形を Zod のスキーマ（動くときにも残る値）で書いてもらい、そこから「関数の宣言」を作る。
 import { z } from 'zod';
+import type { Context } from '../agents/context.ts';
 import type { FunctionDeclaration, Schema } from '../genai_types.ts';
 import { BaseTool } from './base_tool.ts';
 import type { RunAsyncToolRequest } from './base_tool.ts';
@@ -20,9 +21,10 @@ export type ToolExecuteArgument<TParameters extends ToolInputParameters> = TPara
   ? z.infer<TParameters>
   : Record<string, unknown>;
 
-/** 道具の中身になる関数。本物は 2 つ目の引数に toolContext を渡す（第 12 回） */
+/** 道具の中身になる関数。2 つ目の引数は toolContext（第 8 回から。本物と同じ形） */
 export type ToolExecuteFunction<TParameters extends ToolInputParameters> = (
   input: ToolExecuteArgument<TParameters>,
+  toolContext?: Context,
 ) => Promise<unknown> | unknown;
 
 /**
@@ -115,7 +117,7 @@ export class FunctionTool<TParameters extends ToolInputParameters = undefined> e
     try {
       const validatedArgs = this.validateArgs(req.args);
 
-      return await this.execute(validatedArgs);
+      return await this.execute(validatedArgs, req.toolContext);
     } catch (error) {
       // 本物は utils/error_utils.ts の formatError で文にする。mini-adk は Error の message だけ
       const message = error instanceof Error ? error.message : String(error);

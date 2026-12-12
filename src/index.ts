@@ -48,3 +48,12 @@ export { convertFunctionPartsToText } from './models/claude_cli_functions.ts';
 export type { HandleFunctionCallsParams } from './agents/functions.ts';
 export { LlmAgent, LlmCallsLimitExceededError } from './agents/llm_agent.ts';
 export type { LlmAgentConfig, RunAsyncParams, RunConfig, RunContext } from './agents/llm_agent.ts';
+
+// 第 8 回: Event（すべてを出来事の列にして流す。createEvent・EventActions）
+export { createEvent, createNewEventId } from './events/event.ts';
+export type { CreateEventParams } from './events/event.ts';
+export { createEventActions, isDefaultEventActions, mergeEventActions } from './events/event_actions.ts';
+export type { EventActions } from './events/event_actions.ts';
+export { Context } from './agents/context.ts';
+export { newInvocationContextId } from './agents/invocation_context.ts';
+export { mergeParallelFunctionResponseEvents } from './agents/functions.ts';

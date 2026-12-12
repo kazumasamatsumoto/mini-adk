@@ -8,6 +8,7 @@ import {
   ScriptedLlm,
   ClaudeCliLlm,
   convertFunctionPartsToText,
+  createEvent,
   getFunctionCalls,
   getFunctionResponses,
   handleFunctionCallsAsync,
@@ -26,6 +27,12 @@ const callOf = (name: string, args: Record<string, unknown>): LlmResponse => ({
   content: { role: 'model', parts: [{ functionCall: { name, args } }] },
 });
 const textOf = (text: string): LlmResponse => ({ content: { role: 'model', parts: [{ text }] } });
+
+/**
+ * 出来事のうち、第 7 回で確かめていた項目だけを残す（第 8 回で足した id・invocationId・actions・longRunningToolIds・
+ * branch・timestamp を外す）。その残りは、これまでどおり toEqual でまるごと確かめる。新しい項目は test/ep08_event.test.ts で確かめる。
+ */
+const ep07Fields = ({ id, invocationId, actions, longRunningToolIds, branch, timestamp, ...rest }: Event) => rest;
 
 async function collect(generator: AsyncGenerator<Event, void, void>): Promise<Event[]> {
   const out: Event[] = [];
@@ -52,24 +59,24 @@ function weatherTool() {
 
 describe('events/event.ts の getFunctionCalls・getFunctionResponses・isFinalResponse', () => {
   test('関数呼び出しと関数の結果を、parts から順に取り出す', () => {
-    const event: Event = {
+    const event: Event = createEvent({
       author: 'a',
       content: {
         role: 'model',
         parts: [{ text: 'x' }, { functionCall: { name: 'f' } }, { functionCall: { name: 'g' } }],
       },
-    };
+    });
     expect(getFunctionCalls(event).map((c) => c.name)).toEqual(['f', 'g']);
     expect(getFunctionResponses(event)).toEqual([]);
-    expect(getFunctionCalls({ author: 'a' })).toEqual([]);
+    expect(getFunctionCalls(createEvent({ author: 'a' }))).toEqual([]);
   });
 
   test('関数呼び出しも関数の結果も無ければ、最後の答え', () => {
-    expect(isFinalResponse({ author: 'a', content: { role: 'model', parts: [{ text: '晴れ' }] } })).toBe(true);
-    expect(isFinalResponse({ author: 'a', errorCode: 'UNKNOWN_ERROR', errorMessage: 'x' })).toBe(true);
-    expect(isFinalResponse({ author: 'a', content: { role: 'model', parts: [{ functionCall: { name: 'f' } }] } })).toBe(false);
+    expect(isFinalResponse(createEvent({ author: 'a', content: { role: 'model', parts: [{ text: '晴れ' }] } }))).toBe(true);
+    expect(isFinalResponse(createEvent({ author: 'a', errorCode: 'UNKNOWN_ERROR', errorMessage: 'x' }))).toBe(true);
+    expect(isFinalResponse(createEvent({ author: 'a', content: { role: 'model', parts: [{ functionCall: { name: 'f' } }] } }))).toBe(false);
     expect(
-      isFinalResponse({ author: 'a', content: { role: 'user', parts: [{ functionResponse: { name: 'f', response: {} } }] } }),
+      isFinalResponse(createEvent({ author: 'a', content: { role: 'user', parts: [{ functionResponse: { name: 'f', response: {} } }] } })),
     ).toBe(false);
   });
 });
@@ -79,7 +86,7 @@ describe('LlmAgent のループ', () => {
     const model = new ScriptedLlm({ responses: [textOf('こんにちは')] });
     const agent = new LlmAgent({ name: 'helper', model, instruction: '短く答える。' });
     const events = await collect(agent.runAsync({ newMessage: user('やあ') }));
-    expect(events).toEqual([{ author: 'helper', content: { role: 'model', parts: [{ text: 'こんにちは' }] } }]);
+    expect(events.map(ep07Fields)).toEqual([{ author: 'helper', content: { role: 'model', parts: [{ text: 'こんにちは' }] } }]);
     expect(model.requests).toHaveLength(1);
     expect(model.requests[0]?.contents).toEqual([user('やあ')]);
     expect(model.requests[0]?.config?.systemInstruction).toBe('短く答える。');
@@ -204,14 +211,14 @@ describe('LlmAgent のループ', () => {
     const model = new ScriptedLlm({ responses: [{ errorCode: '404', errorMessage: 'no model' }] });
     const agent = new LlmAgent({ name: 'a', model });
     const events = await collect(agent.runAsync({ newMessage: user('?') }));
-    expect(events).toEqual([{ author: 'a', errorCode: '404', errorMessage: 'no model' }]);
+    expect(events.map(ep07Fields)).toEqual([{ author: 'a', errorCode: '404', errorMessage: 'no model' }]);
   });
 
   test('モデルが Error を投げたら、runAndHandleError が errorCode の出来事にして止まる', async () => {
     const model = new ScriptedLlm({ responses: [] }); // 台本が空なので、1 回目で投げる
     const agent = new LlmAgent({ name: 'a', model });
     const events = await collect(agent.runAsync({ newMessage: user('?') }));
-    expect(events).toEqual([
+    expect(events.map(ep07Fields)).toEqual([
       { author: 'a', errorCode: 'UNKNOWN_ERROR', errorMessage: 'ScriptedLlm: 台本が尽きた（1 回目の呼び出し）' },
     ]);
   });
@@ -224,7 +231,7 @@ describe('LlmAgent のループ', () => {
     }
     const agent = new LlmAgent({ name: 'a', model: new JsonErrorLlm({ model: 'x' }) });
     const events = await collect(agent.runAsync({ newMessage: user('?') }));
-    expect(events).toEqual([{ author: 'a', errorCode: '429', errorMessage: 'too many' }]);
+    expect(events.map(ep07Fields)).toEqual([{ author: 'a', errorCode: '429', errorMessage: 'too many' }]);
   });
 
   test('Error でないものが投げられたら、そのまま投げ直す', async () => {
@@ -251,7 +258,7 @@ describe('LlmAgent のループ', () => {
     expect(called).toBe(3);
     // 3 回 × （関数呼び出し・関数の結果）＋ 最後のエラーの出来事
     expect(events).toHaveLength(7);
-    expect(events.at(-1)).toEqual({
+    expect(ep07Fields(events.at(-1)!)).toEqual({
       author: 'a',
       errorCode: 'UNKNOWN_ERROR',
       errorMessage: 'Max number of llm calls limit of 3 exceeded',
@@ -308,7 +315,7 @@ describe('agents/functions.ts の handleFunctionCallsAsync', () => {
     Object.fromEntries(tools.map((tool) => [tool.name, tool]));
 
   test('関数呼び出しが無ければ null', async () => {
-    const event = await handleFunctionCallsAsync({ functionCallEvent: { author: 'a' }, toolsDict: {}, author: 'a' });
+    const event = await handleFunctionCallsAsync({ functionCallEvent: createEvent({ author: 'a' }), toolsDict: {}, author: 'a' });
     expect(event).toBeNull();
   });
 
@@ -316,14 +323,14 @@ describe('agents/functions.ts の handleFunctionCallsAsync', () => {
     const str = new FunctionTool({ name: 'str', description: 's', execute: () => 'ok' });
     const arr = new FunctionTool({ name: 'arr', description: 'a', execute: () => [1, 2] });
     const event = await handleFunctionCallsAsync({
-      functionCallEvent: {
+      functionCallEvent: createEvent({
         author: 'a',
         content: { role: 'model', parts: [{ functionCall: { name: 'str', id: 'c1' } }, { functionCall: { name: 'arr', id: 'c2' } }] },
-      },
+      }),
       toolsDict: toolsDictOf(str, arr),
       author: 'a',
     });
-    expect(event).toEqual({
+    expect(ep07Fields(event!)).toEqual({
       author: 'a',
       content: {
         role: 'user',
@@ -337,7 +344,7 @@ describe('agents/functions.ts の handleFunctionCallsAsync', () => {
 
   test('toString のような、辞書の自分の項目でない名前は、見つからない扱い', async () => {
     const event = await handleFunctionCallsAsync({
-      functionCallEvent: { author: 'a', content: { role: 'model', parts: [{ functionCall: { name: 'toString' } }] } },
+      functionCallEvent: createEvent({ author: 'a', content: { role: 'model', parts: [{ functionCall: { name: 'toString' } }] } }),
       toolsDict: {},
       author: 'a',
     });
@@ -357,7 +364,7 @@ describe('agents/functions.ts の handleFunctionCallsAsync', () => {
     });
     const args = { x: 1 };
     await handleFunctionCallsAsync({
-      functionCallEvent: { author: 'a', content: { role: 'model', parts: [{ functionCall: { name: 't', args } }] } },
+      functionCallEvent: createEvent({ author: 'a', content: { role: 'model', parts: [{ functionCall: { name: 't', args } }] } }),
       toolsDict: toolsDictOf(tool),
       author: 'a',
     });

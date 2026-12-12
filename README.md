@@ -29,6 +29,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep05` | 第 5 回 claude コマンドをモデルにする ② | `ClaudeCliLlm` の関数呼び出し対応（宣言を指示文と返事のスキーマに直して渡し、`structured_output` の `functionCalls` を `functionCall` の `Part` に戻す）・`collectFunctionDeclarations`・`buildFunctionSystemInstruction`・`toJsonSchema`・`buildFunctionCallSchema` |
 | `ep06` | 第 6 回 claude コマンドをモデルにする ③ | `ClaudeCliLlm` の失敗・時間切れ・使用量（`spawn` で起動する `execCommand`・`ClaudeCliError`・`parseClaudeResult`・`timeoutMs` と `abortSignal`・`toUsageMetadata` と `LlmResponse.usageMetadata`） |
 | `ep07` | 第 7 回 エージェントループ | `LlmAgent`（`runAsync` → `runAsyncImpl` の `while (true)` → `runOneStepAsync` → `callLlmAsync`・`postprocess`・`runAndHandleError`）・道具を動かす `handleFunctionCallsAsync`・最小の `Event` と `isFinalResponse`・`getFunctionCalls`・`getFunctionResponses`・`populateClientFunctionCallId`・`maxLlmCalls` と `LlmCallsLimitExceededError`・`convertFunctionPartsToText` |
+| `ep08` | 第 8 回 Event | `Event` の項目（`id`・`invocationId`・`author`・`actions`・`longRunningToolIds`・`branch`・`timestamp`）と作る関数 `createEvent`・`createNewEventId`・`EventActions` と `createEventActions`・`isDefaultEventActions`・`mergeEventActions`・道具が `actions` を書く所 `Context`（`actions` だけ）・`mergeParallelFunctionResponseEvents`・`newInvocationContextId`・`isFinalResponse` が `skipSummarization` を見る |
 
 続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
 
@@ -268,6 +269,46 @@ mini-adk も同じ形にしました。子プロセスの失敗は `ClaudeCliErr
 コールバック（第 13 回）、サブエージェントと `transfer_to_agent`（第 14 回）、道具の人の確認・認証・長く動く道具、
 ストリーミング（`partial`、第 17 回）、再開（`agentState`）、`outputSchema` と `outputKey`、プラグイン。
 
+### 第 8 回 Event（`ep08`）
+
+エージェントが流す出来事（`Event`）を、本物と同じ項目にしました。出来事は、モデルの返事（`LlmResponse`）に、
+`id`（英数字 8 文字）・`invocationId`（1 回の実行の id。`e-` で始まる）・`author`（誰の）・`timestamp`（いつの）・
+`actions`（`EventActions`。この出来事で「したこと」）などを足したものです。作るのは `createEvent` だけで、無い項目を埋めます。
+
+本物の `LlmAgent` は、一歩の最初に、もとになる出来事 `modelResponseEvent` を `createEvent` で作り（`core/src/agents/llm_agent.ts` 2615〜2619 行）、
+モデルの返事が来たら、それを重ねて出来事にします（`createEvent({...modelResponseEvent, ...llmResponse})`、2830〜2835 行。`id` はもとのまま、`actions` は新しい入れ物）。
+道具の結果の出来事は、道具に渡した `Context` の `actions` をそのまま載せて作り（`core/src/agents/functions.ts` 751〜763 行）、
+同時に動かした道具の結果は `mergeParallelFunctionResponseEvents`（990〜1022 行）が `mergeEventActions`（`core/src/events/event_actions.ts` 248〜315 行）で 1 つにまとめます。
+道具が `toolContext.actions.skipSummarization = true` と書くと、`isFinalResponse`（`core/src/events/event.ts` 191〜199 行）が `true` を返し、ループはモデルをもう呼ばずに止まります
+（本物では `tools/exit_loop_tool.ts` 48〜49 行などが書く）。
+
+エージェントは、出来事を `AsyncGenerator` で 1 つずつ `yield` します。受け取る側が引いた分だけ進むので、
+1 つ目の出来事（関数呼び出し）で `break` すると、道具も 2 回目のモデルも動きません（`postprocess` の `yield` が、道具を動かす行より前にあるため。本物も 2850 行の `yield` が 2865 行より前）。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/events/event.ts` の `Event`・`CreateEventParams`・`createEvent`・`createNewEventId` | 出来事の項目と、作る関数 | `core/src/events/event.ts` 76〜186 行・372〜387 行 |
+| 同じファイルの `isFinalResponse` | `actions.skipSummarization` か `longRunningToolIds` があれば `true`。でなければ、関数呼び出しも関数の結果も無いとき `true` | `event.ts` 191〜207 行 |
+| `src/events/event_actions.ts` の `EventActions`・`createEventActions`・`isDefaultEventActions`・`mergeEventActions` | 「したこと」の入れ物と、作る・確かめる・重ねる関数 | `core/src/events/event_actions.ts` 36〜315 行 |
+| `src/agents/context.ts` の `Context` | 道具に渡す文脈のうち、`actions` を書く所と `functionCallId` だけ | `core/src/agents/context.ts` の `class Context`（88〜105 行・114〜116 行） |
+| `src/agents/invocation_context.ts` の `newInvocationContextId` | 1 回の実行の id（`e-` ＋ UUID） | `core/src/agents/invocation_context.ts` 785〜787 行 |
+| `src/agents/functions.ts` の `executeSingleFunctionCall`・`buildResponseEvent`・`mergeParallelFunctionResponseEvents` | 道具に `Context` を渡し、結果を 1 つずつ出来事にして、1 つにまとめる | `core/src/agents/functions.ts` 582〜587 行・751〜763 行・990〜1022 行 |
+| `src/agents/llm_agent.ts` | `runAsync` が `invocationId` を作り、`runOneStepAsync` が `modelResponseEvent` を作り、`postprocess` と `runAndHandleError` が `createEvent` で出来事を作る | `llm_agent.ts` 2615〜2619 行・2830〜2835 行・3465〜3470 行 |
+| `src/tools/base_tool.ts`・`function_tool.ts` | `runAsync` に `toolContext` を渡せるようにし、`execute` の 2 つ目の引数にした | `core/src/tools/base_tool.ts` の `RunAsyncToolRequest`、`function_tool.ts` の `ToolExecuteFunction`（53〜56 行） |
+| `examples/ep08.ts` | 呼ぶ側の例（`npm run ep08 -- scripted`・`skip`・`merge`・`break`・`claude`。`claude` だけが claude を起動する） | `Runner.runAsync` を `for await` で回す側 |
+| `test/ep08_event.test.ts` | 上の動きのテスト 25 個（`claude` は呼ばない） | — |
+
+本物との違い:
+
+- `Context` は、本物では実行の文脈（`invocationContext`）を必ず受け取り、状態・ファイル・人の確認なども扱います。mini-adk は `actions` と `functionCallId` だけです（第 12 回で広げます）。
+  `RunAsyncToolRequest.toolContext` も、本物では省けませんが、mini-adk は第 4 回のように `args` だけでも呼べるよう、省けるようにしました。
+- `EventActions` は、`skipSummarization`・`stateDelta`・`artifactDelta`・`transferToAgent`・`escalate` の 5 つだけです。`mergeEventActions` は、`stateDelta` の書き込みの順の印を運びません。
+- `createEvent` は、出来事に印の記号（`Symbol.for('google.adk.event')`）を付けません（本物は `isEvent` で使う）。`createNewEventId` は、id の作り方の差し替え（`setIdProvider`）をしません。
+- 第 7 回のテストは、出来事の比べ方だけを直しました（第 8 回で足した項目を外してから、残りを `toEqual` で比べる。足した項目は第 8 回のテストで確かめる）。
+
+作らなかったもの: `isEvent`、出来事の名前の書き方を変える `transformToCamelCaseEvent`・`transformToSnakeCaseEvent`（保存用）、`stringifyContent`・`getEventTokens`・思考（thought）の扱い、
+長く動く道具（`longRunningToolIds` は、いつも空）、認証と人の確認の頼み、ストリーミング（`partial`、第 17 回）。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -282,6 +323,7 @@ $ npm run ep04      # 第 4 回の実行例（node examples/ep04.ts。モデル�
 $ npm run ep05      # 第 5 回の実行例（claude コマンドを 1 回呼ぶ。ログイン済みの claude が要る）
 $ npm run ep06 -- ok      # 第 6 回の実行例（ok・model・timeout・abort は claude を 1 回起動する。missing・broken は呼ばない）
 $ npm run ep07 -- claude  # 第 7 回の実行例（エージェントのループ。claude を 2 回くらい起動する。scripted・limit は呼ばない）
+$ npm run ep08 -- scripted  # 第 8 回の実行例（出来事の項目。skip・merge・break も claude を呼ばない。claude は 2 回くらい起動する）
 ```
 
 ## 作り
@@ -294,7 +336,7 @@ $ npm run ep07 -- claude  # 第 7 回の実行例（エージェントのルー�
 - `src/models/` … モデルの口（`BaseLlm`）と、渡すもの・返るもの。偽物のモデル（`ScriptedLlm`）と、`claude` コマンドを呼ぶモデル（`ClaudeCliLlm`）。
 - `src/tools/` … 道具の土台（`BaseTool`）と、関数を道具にする `FunctionTool`。
 - `src/agents/` … エージェント（`LlmAgent`）と、道具を動かす `handleFunctionCallsAsync`（第 7 回から）。
-- `src/events/` … 出来事（`Event`）と、それを読む関数（第 7 回から）。
+- `src/events/` … 出来事（`Event`）と、それを読む関数（第 7 回から）。出来事に付く「したこと」（`EventActions`。第 8 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
 - `examples/` … 回ごとの実行例。
 - `test/` … 回ごとのテスト。

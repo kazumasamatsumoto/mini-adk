@@ -5,21 +5,24 @@
 //   1. モデルに自分を知らせる … 名前・説明・引数の形を書いた「関数の宣言」を、モデルへの依頼（LlmRequest）に足す（processLlmRequest）
 //   2. 頼まれたら動く … モデルが作った引数を受け取って、結果を返す（runAsync）
 // この回で追うのは 1。2 を呼ぶ側（エージェントのループ）は第 7 回で作る。
+import type { Context } from '../agents/context.ts';
 import type { FunctionDeclaration } from '../genai_types.ts';
 import { registerToolDeclaration } from '../models/llm_request.ts';
 import type { LlmRequest } from '../models/llm_request.ts';
 
 /**
  * runAsync に渡すもの。args は、モデルが作った引数。
- * 本物には toolContext（道具に渡す文脈。agents/context.ts の Context）もある。Context は第 12 回で作る。
+ * toolContext は道具に渡す文脈（agents/context.ts の Context。第 8 回から。今は actions を書く所だけ）。
+ * 本物では toolContext は省けない。mini-adk は、第 4 回のように args だけでも呼べるよう、省けるようにした。
  */
 export interface RunAsyncToolRequest {
   args: Record<string, unknown>;
+  toolContext?: Context;
 }
 
 /**
  * processLlmRequest に渡すもの。llmRequest は、これからモデルに送る依頼。
- * 本物には toolContext もある（上と同じ理由で、まだ無い）。
+ * 本物には toolContext もある（mini-adk は、processLlmRequest には、まだ渡さない）。
  */
 export interface ToolProcessLlmRequest {
   llmRequest: LlmRequest;

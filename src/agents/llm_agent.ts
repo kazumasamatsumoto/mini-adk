@@ -7,14 +7,18 @@
 // 本物との大きな違い: 本物は、出来事を Runner が Session に足し（runner/runner.ts の appendEvent）、次の一歩で
 // CONTENT_REQUEST_PROCESSOR が session.events から contents を組み直す。mini-adk には、まだ Session も Runner も無いので
 // （第 9・10 回）、runAsyncImpl が出来事の content を context.contents に足す。
+//
+// 第 8 回: 出来事を createEvent で作るようにした。1 回の実行に invocationId を付け（runAsync）、一歩の最初に
+// modelResponseEvent を作り（本物の 2615〜2619 行）、返事をそれに重ねて出来事にする（postprocess。本物の 2830〜2835 行）。
 import type { Content } from '../genai_types.ts';
 import { handleFunctionCallsAsync } from './functions.ts';
-import { getFunctionCalls, isFinalResponse, populateClientFunctionCallId } from '../events/event.ts';
+import { createEvent, getFunctionCalls, isFinalResponse, populateClientFunctionCallId } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
 import type { BaseLlm } from '../models/base_llm.ts';
 import type { LlmRequest } from '../models/llm_request.ts';
 import type { LlmResponse } from '../models/llm_response.ts';
 import type { BaseTool } from '../tools/base_tool.ts';
+import { newInvocationContextId } from './invocation_context.ts';
 
 /** モデルを呼んだ回数が上限を超えた（本物では agents/invocation_context.ts 194 行） */
 export class LlmCallsLimitExceededError extends Error {
@@ -49,9 +53,10 @@ export interface RunAsyncParams {
 
 /**
  * 1 回の実行の間に持ち回るもの。本物の InvocationContext（第 12 回）のうち、この回で使う所だけ:
- * これまでの発言（本物は session.events から組み直す）・止める合図・モデルを呼んだ回数。
+ * 実行の id（第 8 回）・これまでの発言（本物は session.events から組み直す）・止める合図・モデルを呼んだ回数。
  */
 export interface RunContext {
+  invocationId: string;
   contents: Content[];
   abortSignal?: AbortSignal;
   maxLlmCalls: number;
@@ -77,6 +82,7 @@ export class LlmAgent {
   /** 入口。質問を 1 つ受け取り、出来事を順に返す（本物では BaseAgent.runAsync と Runner.runAsync の役） */
   async *runAsync({ newMessage, runConfig, abortSignal }: RunAsyncParams): AsyncGenerator<Event, void, void> {
     const context: RunContext = {
+      invocationId: newInvocationContextId(),
       contents: [newMessage],
       abortSignal,
       maxLlmCalls: runConfig?.maxLlmCalls ?? LlmAgent.DEFAULT_MAX_LLM_CALLS,
@@ -119,6 +125,11 @@ export class LlmAgent {
       toolsDict: Object.create(null) as Record<string, BaseTool>,
       config: this.instruction ? { systemInstruction: this.instruction } : {},
     };
+    // もとになる出来事。id・author・actions は、ここで決まる
+    const modelResponseEvent = createEvent({
+      invocationId: context.invocationId,
+      author: this.name,
+    });
     for (const tool of this.tools) {
       await tool.processLlmRequest({ llmRequest });
     }
@@ -128,19 +139,29 @@ export class LlmAgent {
 
     const responsesGenerator = async function* (this: LlmAgent) {
       for await (const llmResponse of this.callLlmAsync(context, llmRequest)) {
-        for await (const event of this.postprocess(llmRequest, llmResponse)) {
+        for await (const event of this.postprocess(
+          context,
+          llmRequest,
+          llmResponse,
+          modelResponseEvent,
+        )) {
           yield event;
         }
       }
     };
 
-    for await (const event of this.runAndHandleError(responsesGenerator.call(this))) {
+    for await (const event of this.runAndHandleError(responsesGenerator.call(this), context)) {
       yield event;
     }
   }
 
   /** 返事を出来事にして返し、関数呼び出しがあれば、道具を動かした結果の出来事も返す */
-  private async *postprocess(llmRequest: LlmRequest, llmResponse: LlmResponse): AsyncGenerator<Event, void, void> {
+  private async *postprocess(
+    context: RunContext,
+    llmRequest: LlmRequest,
+    llmResponse: LlmResponse,
+    modelResponseEvent: Event,
+  ): AsyncGenerator<Event, void, void> {
     // 中身もエラーも無い返事は、飛ばす
     if (
       (!llmResponse.content || llmResponse.content.parts?.length === 0) &&
@@ -150,7 +171,12 @@ export class LlmAgent {
       return;
     }
 
-    const mergedEvent: Event = { author: this.name, ...llmResponse };
+    // 時刻は、返事が来た今に。もとの出来事に返事を重ねる（id はもとのまま）
+    modelResponseEvent.timestamp = Date.now();
+    const mergedEvent = createEvent({
+      ...modelResponseEvent,
+      ...llmResponse,
+    });
     if (getFunctionCalls(mergedEvent).length > 0) {
       populateClientFunctionCallId(mergedEvent);
     }
@@ -164,6 +190,7 @@ export class LlmAgent {
       functionCallEvent: mergedEvent,
       toolsDict: llmRequest.toolsDict ?? {},
       author: this.name,
+      invocationId: context.invocationId,
     });
     if (functionResponseEvent) {
       yield functionResponseEvent;
@@ -186,7 +213,10 @@ export class LlmAgent {
   }
 
   /** 包んだ流れが Error を投げたら、errorCode・errorMessage の出来事にする（本物の 3413〜3484 行。プラグインは無し） */
-  protected async *runAndHandleError(responseGenerator: AsyncGenerator<Event, void, void>): AsyncGenerator<Event, void, void> {
+  protected async *runAndHandleError(
+    responseGenerator: AsyncGenerator<Event, void, void>,
+    context: RunContext,
+  ): AsyncGenerator<Event, void, void> {
     try {
       for await (const response of responseGenerator) {
         yield response;
@@ -206,7 +236,12 @@ export class LlmAgent {
       } catch {
         // JSON でなければ、もとの message のまま
       }
-      yield { author: this.name, errorCode, errorMessage };
+      yield createEvent({
+        invocationId: context.invocationId,
+        author: this.name,
+        errorCode,
+        errorMessage,
+      });
     }
   }
 }

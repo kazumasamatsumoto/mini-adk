@@ -2,10 +2,14 @@
 // 本物では adk-js/core/src/agents/functions.ts の handleFunctionCallsAsync（347〜377 行）→ handleFunctionCallList（882〜984 行）
 // → executeSingleFunctionCall（572〜764 行）→ callToolAsync（218〜241 行）→ tool.runAsync（228 行）。
 // mini-adk は、handleFunctionCallList を handleFunctionCallsAsync の中にまとめた。
-import type { FunctionCall, Part } from '../genai_types.ts';
-import { getFunctionCalls } from '../events/event.ts';
+// 第 8 回: 道具に Context（actions を書く所）を渡し、結果を 1 つずつ createEvent で出来事にして（actions は道具が書いたもの）、
+// mergeParallelFunctionResponseEvents（本物の 990〜1022 行）で 1 つにまとめるようにした。
+import type { FunctionCall, FunctionResponse, Part } from '../genai_types.ts';
+import { createEvent, getFunctionCalls } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
+import { mergeEventActions } from '../events/event_actions.ts';
 import type { BaseTool } from '../tools/base_tool.ts';
+import { Context } from './context.ts';
 
 /** handleFunctionCallsAsync に渡すもの。本物には invocationContext・コールバック・filters などもある */
 export interface HandleFunctionCallsParams {
@@ -15,6 +19,8 @@ export interface HandleFunctionCallsParams {
   toolsDict: Record<string, BaseTool>;
   /** 結果の出来事の author（エージェントの名前。本物は toolEventAuthor(invocationContext)） */
   author: string;
+  /** 結果の出来事の invocationId（本物は invocationContext.invocationId）。省けば空文字 */
+  invocationId?: string;
 }
 
 /**
@@ -32,32 +38,43 @@ function normalizeResponse(response: unknown): Record<string, unknown> {
 }
 
 /**
- * 関数呼び出し 1 つを動かし、関数の結果の Part を返す。
+ * 関数呼び出し 1 つを動かし、関数の結果の出来事を返す。
  * 道具が見つからない・道具が投げたときも投げずに、エラーの文を結果にする（モデルに失敗を伝え、ループを続けるため）。
  */
 async function executeSingleFunctionCall({
   functionCall,
   toolsDict,
+  author,
+  invocationId,
 }: {
   functionCall: FunctionCall;
   toolsDict: Record<string, BaseTool>;
-}): Promise<Part> {
-  // 名前はモデルが作ったもの。toString のような名前が Object.prototype から引けないよう、自分の項目だけを見る
+  author: string;
+  invocationId?: string;
+}): Promise<Event> {
+  // 道具に渡す文脈。道具は actions に「したこと」を書ける
+  const toolContext = new Context({
+    functionCallId: functionCall.id ? functionCall.id : undefined,
+  });
+  // 自分の項目だけを見る（toString などを道具と取り違えない）
   const tool =
     functionCall.name && Object.hasOwn(toolsDict, functionCall.name)
       ? toolsDict[functionCall.name]
       : undefined;
 
   if (!tool) {
-    // 本物の answerUnresolvableCall（499〜555 行）と同じ文
+    // 本物の answerUnresolvableCall と同じ文
     const toolName = functionCall.name || '<unnamed>';
-    return {
-      functionResponse: {
+    return buildResponseEvent(
+      {
         id: functionCall.id,
         name: toolName,
         response: { error: `Function ${toolName} is not found in the toolsDict.` },
       },
-    };
+      toolContext,
+      author,
+      invocationId,
+    );
   }
 
   // 道具には、モデルの引数の写しを渡す（本物も structuredClone）
@@ -65,20 +82,37 @@ async function executeSingleFunctionCall({
 
   let functionResponse: Record<string, unknown>;
   try {
-    const rawFunctionResponse = await tool.runAsync({ args: functionArgs });
+    const rawFunctionResponse = await tool.runAsync({ args: functionArgs, toolContext });
     functionResponse = normalizeResponse(rawFunctionResponse);
   } catch (e: unknown) {
     // 本物も、プラグインが直さなければ { error: e.message }（674〜681 行）
     functionResponse = e instanceof Error ? { error: e.message } : { error: e };
   }
 
-  return {
-    functionResponse: {
-      id: functionCall.id,
-      name: tool.name,
-      response: functionResponse,
-    },
-  };
+  return buildResponseEvent(
+    { id: functionCall.id, name: tool.name, response: functionResponse },
+    toolContext,
+    author,
+    invocationId,
+  );
+}
+
+/**
+ * 関数の結果 1 つを、role が user の出来事にする。actions は、道具が toolContext に書いたもの。
+ * 本物では executeSingleFunctionCall の終わりの return createEvent({…})（751〜763 行）と buildResponseEvent。
+ */
+function buildResponseEvent(
+  functionResponse: FunctionResponse,
+  toolContext: Context,
+  author: string,
+  invocationId?: string,
+): Event {
+  return createEvent({
+    invocationId,
+    author,
+    content: { role: 'user', parts: [{ functionResponse }] },
+    actions: toolContext.actions,
+  });
 }
 
 /**
@@ -90,16 +124,51 @@ export async function handleFunctionCallsAsync({
   functionCallEvent,
   toolsDict,
   author,
+  invocationId,
 }: HandleFunctionCallsParams): Promise<Event | null> {
   const functionCalls = getFunctionCalls(functionCallEvent);
   if (functionCalls.length === 0) {
     return null;
   }
-  const parts = await Promise.all(
-    functionCalls.map((functionCall) => executeSingleFunctionCall({ functionCall, toolsDict })),
+  const functionResponseEvents = await Promise.all(
+    functionCalls.map((functionCall) =>
+      executeSingleFunctionCall({ functionCall, toolsDict, author, invocationId }),
+    ),
   );
-  return {
-    author,
-    content: { role: 'user', parts },
-  };
+  return mergeParallelFunctionResponseEvents(functionResponseEvents);
+}
+
+/**
+ * 同時に動かした道具の結果の出来事を、1 つにまとめる。1 つならそのまま返す。
+ * parts を順に並べ、actions は mergeEventActions で重ね、id は新しく、時刻は最初の出来事のもの。
+ * 本物では functions.ts の mergeParallelFunctionResponseEvents（990〜1022 行）。
+ */
+export function mergeParallelFunctionResponseEvents(functionResponseEvents: Event[]): Event {
+  if (!functionResponseEvents.length) {
+    throw new Error('No function response events provided.');
+  }
+
+  if (functionResponseEvents.length === 1) {
+    return functionResponseEvents[0]!;
+  }
+  const mergedParts: Part[] = [];
+  for (const event of functionResponseEvents) {
+    if (event.content && event.content.parts) {
+      mergedParts.push(...event.content.parts);
+    }
+  }
+
+  const baseEvent = functionResponseEvents[0]!;
+
+  const actionsList = functionResponseEvents.map((event) => event.actions || {});
+  const mergedActions = mergeEventActions(actionsList);
+
+  return createEvent({
+    invocationId: baseEvent.invocationId,
+    author: baseEvent.author,
+    branch: baseEvent.branch,
+    content: { role: 'user', parts: mergedParts },
+    actions: mergedActions,
+    timestamp: baseEvent.timestamp,
+  });
 }
