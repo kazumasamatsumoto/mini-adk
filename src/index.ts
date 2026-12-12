@@ -32,3 +32,19 @@ export {
 export type { GenerateContentResponseUsageMetadata } from './genai_types.ts';
 export { ClaudeCliError, execCommand, parseClaudeResult, toUsageMetadata } from './models/claude_cli_llm.ts';
 export type { ClaudeUsage, RunCommandOptions } from './models/claude_cli_llm.ts';
+
+// 第 7 回: エージェントのループ（モデル → 関数呼び出し → 道具を動かす → もう一度モデル）
+export type { Event } from './events/event.ts';
+export {
+  AF_FUNCTION_CALL_ID_PREFIX,
+  generateClientFunctionCallId,
+  getFunctionCalls,
+  getFunctionResponses,
+  isFinalResponse,
+  populateClientFunctionCallId,
+} from './events/event.ts';
+export { handleFunctionCallsAsync } from './agents/functions.ts';
+export { convertFunctionPartsToText } from './models/claude_cli_functions.ts';
+export type { HandleFunctionCallsParams } from './agents/functions.ts';
+export { LlmAgent, LlmCallsLimitExceededError } from './agents/llm_agent.ts';
+export type { LlmAgentConfig, RunAsyncParams, RunConfig, RunContext } from './agents/llm_agent.ts';

@@ -15,7 +15,8 @@
     "ep03": "node examples/ep03.ts",
     "ep04": "node examples/ep04.ts",
     "ep05": "node examples/ep05.ts",
-    "ep06": "node examples/ep06.ts"
+    "ep06": "node examples/ep06.ts",
+    "ep07": "node examples/ep07.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"

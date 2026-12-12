@@ -5,7 +5,7 @@
 // 宣言を「指示文」と「返事のスキーマ」に直して伝える。
 // 本物にも、口の無いモデルのための同じ考えの直し方がある: Gemma 3 用の adk-js/core/src/models/gemma_llm.ts
 // （宣言を集める moveFunctionCallsIntoSystemInstruction の 726〜736 行・指示文を作る buildGemmaFunctionSystemInstruction の 672〜689 行）。
-import type { FunctionDeclaration, Schema, Tool } from '../genai_types.ts';
+import type { Content, FunctionDeclaration, Part, Schema, Tool } from '../genai_types.ts';
 
 /**
  * config.tools から、関数の宣言を全部、順に集める。
@@ -84,4 +84,25 @@ export function buildFunctionCallSchema(declarations: readonly FunctionDeclarati
     },
     required: ['text', 'functionCalls'],
   };
+}
+
+/**
+ * 第 7 回: 発言の列の中の、関数呼び出しと関数の結果の Part を、文章の Part に直した写しを返す（もとの列は書き換えない）。
+ * エージェントのループでは、2 回目からの依頼に、前の一歩の関数呼び出しと関数の結果が入る。
+ * claude は道具の口を閉じているので、それを文章で読ませる。
+ * 本物の Gemma にも同じ直し方がある: gemma_llm.ts の convertContentPartsForGemma（634〜663 行）。
+ */
+export function convertFunctionPartsToText(contents: readonly Content[]): Content[] {
+  return contents.map((content) => ({
+    ...content,
+    parts: (content.parts ?? []).map((part): Part => {
+      if (part.functionCall) {
+        return { text: `[関数呼び出し] ${part.functionCall.name ?? ''} ${JSON.stringify(part.functionCall.args ?? {})}` };
+      }
+      if (part.functionResponse) {
+        return { text: `[関数の結果] ${part.functionResponse.name ?? ''} ${JSON.stringify(part.functionResponse.response ?? {})}` };
+      }
+      return { ...part };
+    }),
+  }));
 }

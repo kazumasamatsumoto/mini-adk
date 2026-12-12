@@ -28,6 +28,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep04` | 第 4 回 ツールを作る | `BaseTool`・`FunctionTool`（名前・説明・Zod のスキーマから、関数の宣言 `FunctionDeclaration` を作る）・宣言を `LlmRequest` に足す `processLlmRequest` と `registerToolDeclaration` |
 | `ep05` | 第 5 回 claude コマンドをモデルにする ② | `ClaudeCliLlm` の関数呼び出し対応（宣言を指示文と返事のスキーマに直して渡し、`structured_output` の `functionCalls` を `functionCall` の `Part` に戻す）・`collectFunctionDeclarations`・`buildFunctionSystemInstruction`・`toJsonSchema`・`buildFunctionCallSchema` |
 | `ep06` | 第 6 回 claude コマンドをモデルにする ③ | `ClaudeCliLlm` の失敗・時間切れ・使用量（`spawn` で起動する `execCommand`・`ClaudeCliError`・`parseClaudeResult`・`timeoutMs` と `abortSignal`・`toUsageMetadata` と `LlmResponse.usageMetadata`） |
+| `ep07` | 第 7 回 エージェントループ | `LlmAgent`（`runAsync` → `runAsyncImpl` の `while (true)` → `runOneStepAsync` → `callLlmAsync`・`postprocess`・`runAndHandleError`）・道具を動かす `handleFunctionCallsAsync`・最小の `Event` と `isFinalResponse`・`getFunctionCalls`・`getFunctionResponses`・`populateClientFunctionCallId`・`maxLlmCalls` と `LlmCallsLimitExceededError`・`convertFunctionPartsToText` |
 
 続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
 
@@ -230,6 +231,43 @@ mini-adk も同じ形にしました。子プロセスの失敗は `ClaudeCliErr
 エラーを返事に直す呼ぶ側（本物の `runAndHandleError`。エージェントのループの回で作ります）、
 プラグインの `onModelErrorCallback`、使用量の `thoughtsTokenCount` などの細かい項目、`claude` の `total_cost_usd`。
 
+### 第 7 回 エージェントループ（`ep07`）
+
+1 人で回る、最小のエージェント `LlmAgent` を作りました。質問を 1 つ渡すと、
+「モデルを呼ぶ → 返事に関数呼び出しがあれば道具を動かす → 結果を足して、もう一度モデルを呼ぶ」を、
+モデルが関数を呼ばずに答えるまで繰り返し、途中の出来事（`Event`）を `yield` で 1 つずつ返します。
+
+本物の `LlmAgent`（`core/src/agents/llm_agent.ts`）の形のままです。`runAsyncImpl` の `while (true)`（1694 行）が、
+一歩（`runOneStepAsync`、2473〜2773 行）を `for await` で回し、最後の出来事が `isFinalResponse`（`core/src/events/event.ts` 191〜207 行）なら `break` します（1743〜1748 行）。
+一歩の中では、`callLlmAsync`（3119 行〜）がモデルを呼び、`postprocess`（2775〜2878 行）が返事を出来事にして、
+関数呼び出しがあれば `handleFunctionCallsPostprocess` → `core/src/agents/functions.ts` の `handleFunctionCallsAsync`（347〜377 行）が道具を動かします。
+モデルや道具の流れが `Error` を投げたら、`runAndHandleError`（3413〜3484 行）が `errorCode`・`errorMessage` の出来事にします。
+止まらないモデルへの備えは、モデルを呼ぶ回数の上限 `maxLlmCalls`（本物の既定は 500。`core/src/agents/run_config.ts` 331 行、数えるのは `callLlmAsync` の 3149 行）です。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/agents/llm_agent.ts` の `LlmAgent` | `runAsync`（入口）・`runAsyncImpl`（`while (true)`）・`runOneStepAsync`（依頼を毎回作り、道具の宣言を足し、モデルを呼ぶ）・`postprocess`（返事を出来事に。関数呼び出しがあれば道具を動かす）・`callLlmAsync`（回数を数えてモデルを呼ぶ）・`runAndHandleError` | `core/src/agents/llm_agent.ts` の同じ名前のメソッド |
+| 同じファイルの `LlmCallsLimitExceededError`・`RunConfig.maxLlmCalls` | モデルを呼ぶ回数の上限（既定 500。0 以下なら上限なし） | `core/src/agents/invocation_context.ts` 194・243〜255 行、`core/src/agents/run_config.ts` 137・331 行 |
+| 同じファイルの `RunContext` | 1 回の実行の間に持ち回るもの（これまでの発言・`abortSignal`・回数） | 本物の `InvocationContext`（第 12 回）のうち、使う所だけ |
+| `src/agents/functions.ts` の `handleFunctionCallsAsync` | 関数呼び出しを全部（`Promise.all` で同時に）動かし、結果を呼び出しの順に並べた 1 つの出来事（role は `user`）にする。道具が無い・道具が投げたときは、エラーの文を結果にする | `core/src/agents/functions.ts` の `handleFunctionCallsAsync`・`handleFunctionCallList`・`executeSingleFunctionCall`・`callToolAsync`・`answerUnresolvableCall`・`normalizeCallbackResponse` |
+| `src/events/event.ts` の `Event`・`getFunctionCalls`・`getFunctionResponses`・`isFinalResponse`・`populateClientFunctionCallId` | 出来事（`LlmResponse` に `author` を足しただけ）と、それを読む関数 | `core/src/events/event.ts` の同じ名前のもの |
+| `src/models/claude_cli_functions.ts` の `convertFunctionPartsToText` | 2 回目からの依頼に入る関数呼び出しと関数の結果を、`claude` に読ませる文章の `Part` に直す | `core/src/models/gemma_llm.ts` の `convertContentPartsForGemma`（634〜663 行） |
+| `examples/ep07.ts` | 呼ぶ側の例（`npm run ep07 -- claude`・`scripted`・`limit`。`claude` は、モデルを 2 回くらい呼ぶ） | `Runner.runAsync` を `for await` で回す側 |
+| `test/ep07_llm_agent.test.ts` | 上の動きのテスト 25 個（`claude` は呼ばない） | — |
+
+本物との違い:
+
+- 本物は、出来事を `Runner` が `Session` に足し（`core/src/runner/runner.ts` 1216 行の `appendEvent`）、次の一歩で
+  `CONTENT_REQUEST_PROCESSOR` が `session.events` から依頼の `contents` を組み直します（`core/src/agents/processors/content_request_processor.ts` 163 行）。
+  mini-adk には、まだ `Session` も `Runner` も無いので、`runAsyncImpl` が出来事の `content` を `RunContext.contents` に足します。
+- `Event` は、`LlmResponse` に `author` を足しただけです（`id`・`invocationId`・`timestamp`・`actions` などと `createEvent` は第 8 回）。
+  `isFinalResponse` は、関数呼び出しと関数の結果があるかだけを見ます（本物は `partial`・`skipSummarization`・長く動く道具なども見る）。
+- 止めたとき（`abortSignal`）、モデルが投げた `AbortError` は `runAndHandleError` が出来事にしますが、`runAsyncImpl` が止まっているのを見て、それを返さずに終わります（本物も、`for await` の中で `abortSignal?.aborted` を見て `return` する）。
+
+作らなかったもの: 依頼を組み立てる `requestProcessors`（指示文・これまでの発言・エージェントの移り先など）と `responseProcessors`、
+コールバック（第 13 回）、サブエージェントと `transfer_to_agent`（第 14 回）、道具の人の確認・認証・長く動く道具、
+ストリーミング（`partial`、第 17 回）、再開（`agentState`）、`outputSchema` と `outputKey`、プラグイン。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -243,6 +281,7 @@ $ npm run ep03      # 第 3 回の実行例（claude コマンドを 1 回呼ぶ
 $ npm run ep04      # 第 4 回の実行例（node examples/ep04.ts。モデルは呼ばない）
 $ npm run ep05      # 第 5 回の実行例（claude コマンドを 1 回呼ぶ。ログイン済みの claude が要る）
 $ npm run ep06 -- ok      # 第 6 回の実行例（ok・model・timeout・abort は claude を 1 回起動する。missing・broken は呼ばない）
+$ npm run ep07 -- claude  # 第 7 回の実行例（エージェントのループ。claude を 2 回くらい起動する。scripted・limit は呼ばない）
 ```
 
 ## 作り
@@ -254,6 +293,8 @@ $ npm run ep06 -- ok      # 第 6 回の実行例（ok・model・timeout・abort
 - `src/index.ts` … 入口。回が進むごとに、ここから部品を出す。
 - `src/models/` … モデルの口（`BaseLlm`）と、渡すもの・返るもの。偽物のモデル（`ScriptedLlm`）と、`claude` コマンドを呼ぶモデル（`ClaudeCliLlm`）。
 - `src/tools/` … 道具の土台（`BaseTool`）と、関数を道具にする `FunctionTool`。
+- `src/agents/` … エージェント（`LlmAgent`）と、道具を動かす `handleFunctionCallsAsync`（第 7 回から）。
+- `src/events/` … 出来事（`Event`）と、それを読む関数（第 7 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
 - `examples/` … 回ごとの実行例。
 - `test/` … 回ごとのテスト。

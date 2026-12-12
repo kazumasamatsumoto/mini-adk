@@ -1,6 +1,7 @@
 // 第 3 回: 手元の claude コマンドを、モデルとして呼ぶ（文章だけを返す所まで）。
 // 第 5 回: 関数呼び出しに対応した（宣言を指示文とスキーマに直して渡し、返事の functionCalls を functionCall の Part に戻す）。
 // 第 6 回: 子プロセスを spawn で起動し、失敗（起動できない・終了コード・壊れた JSON）・時間切れと中止（AbortSignal）・使用量（usage）を扱う。
+// 第 7 回: 入力に、関数呼び出しと関数の結果も入れる（convertFunctionPartsToText で文章の Part に直してから contentsToPrompt に渡す）。
 //
 // 本物であたる所は adk-js/core/src/models/google_llm.ts の class Gemini extends BaseLlm。
 // Gemini は API キーを受け取り（constructor。無ければ環境変数 GOOGLE_GENAI_API_KEY・GOOGLE_API_KEY・GEMINI_API_KEY を見る）、
@@ -20,6 +21,7 @@ import {
   buildFunctionCallSchema,
   buildFunctionSystemInstruction,
   collectFunctionDeclarations,
+  convertFunctionPartsToText,
 } from './claude_cli_functions.ts';
 import type { LlmRequest } from './llm_request.ts';
 import type { LlmResponse } from './llm_response.ts';
@@ -332,7 +334,8 @@ export class ClaudeCliLlm extends BaseLlm {
     const declarations = collectFunctionDeclarations(llmRequest.config?.tools);
     const hasFunctions = declarations.length > 0;
     const args = buildClaudeArgs({
-      prompt: contentsToPrompt(llmRequest.contents),
+      // 第 7 回: 関数呼び出しと関数の結果を、文章の Part に直してから入力にする（依頼そのものは書き換えない）
+      prompt: contentsToPrompt(convertFunctionPartsToText(llmRequest.contents)),
       model: llmRequest.model ?? this.model,
       // 宣言を、指示文に足す（本物の appendInstructions と同じく、空行で区切る）
       systemPrompt: hasFunctions
