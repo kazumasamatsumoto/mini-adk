@@ -27,3 +27,8 @@ export {
   collectFunctionDeclarations,
   toJsonSchema,
 } from './models/claude_cli_functions.ts';
+
+// 第 6 回: claude コマンドをモデルにする ③（子プロセスの失敗・時間切れ・使用量）
+export type { GenerateContentResponseUsageMetadata } from './genai_types.ts';
+export { ClaudeCliError, execCommand, parseClaudeResult, toUsageMetadata } from './models/claude_cli_llm.ts';
+export type { ClaudeUsage, RunCommandOptions } from './models/claude_cli_llm.ts';

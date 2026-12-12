@@ -27,6 +27,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep03` | 第 3 回 claude コマンドをモデルにする ① | `ClaudeCliLlm`（`BaseLlm` を継ぐ。手元の `claude` コマンドを子プロセスとして呼び、文章だけを返す）・引数を組み立てる `buildClaudeArgs`・JSON を `LlmResponse` に直す `toLlmResponse` |
 | `ep04` | 第 4 回 ツールを作る | `BaseTool`・`FunctionTool`（名前・説明・Zod のスキーマから、関数の宣言 `FunctionDeclaration` を作る）・宣言を `LlmRequest` に足す `processLlmRequest` と `registerToolDeclaration` |
 | `ep05` | 第 5 回 claude コマンドをモデルにする ② | `ClaudeCliLlm` の関数呼び出し対応（宣言を指示文と返事のスキーマに直して渡し、`structured_output` の `functionCalls` を `functionCall` の `Part` に戻す）・`collectFunctionDeclarations`・`buildFunctionSystemInstruction`・`toJsonSchema`・`buildFunctionCallSchema` |
+| `ep06` | 第 6 回 claude コマンドをモデルにする ③ | `ClaudeCliLlm` の失敗・時間切れ・使用量（`spawn` で起動する `execCommand`・`ClaudeCliError`・`parseClaudeResult`・`timeoutMs` と `abortSignal`・`toUsageMetadata` と `LlmResponse.usageMetadata`） |
 
 続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
 
@@ -192,6 +193,43 @@ mini-adk は `--json-schema` で返事の形を決められるので、文章の
 `config.tools` を消すこと（本物の Gemma は写しから消す。mini-adk は依頼を書き換えず、そもそも `config.tools` を `claude` に渡しません）、
 道具の名前が宣言にあるかの確かめ（スキーマの `enum` に任せています）。
 
+### 第 6 回 claude コマンドをモデルにする ③（`ep06`）
+
+`ClaudeCliLlm` が、子プロセスの失敗・時間切れ・中止を扱い、使用量を返すようにしました。
+
+本物の `Gemini.generateContentAsync` は、API の失敗を自分では受け止めません（`core/src/models/google_llm.ts` の 253〜346 行は `try … finally` で、`catch` がありません）。
+`generateContent` が投げたエラーは、呼ぶ側の `LlmAgent` の `runAndHandleError`（`core/src/agents/llm_agent.ts` 3413〜3484 行）が `catch` で受け、
+`errorCode`・`errorMessage` の返事に直します。止めるための `abortSignal` は、`Runner.runAsync` → `InvocationContext` →
+`callLlmAsync` の `llm.generateContentAsync(llmRequest, stream, invocationContext.abortSignal)`（3205〜3210 行）と渡り、
+`Gemini` は `requestToSend.config.abortSignal` に入れて API の呼び出しに渡します（`google_llm.ts` 282〜284 行）。
+`google_llm.ts` には、時間切れの扱いは書かれていません（`timeout` という文字が 0 個）。
+使用量は、`createLlmResponse` が API の答えの `usageMetadata` を `LlmResponse` に入れます（`core/src/models/llm_response.ts` 174・183 行。失敗の返事にも入れる）。
+
+mini-adk も同じ形にしました。子プロセスの失敗は `ClaudeCliError` を投げ（本物の `generateContent` が投げるのにあたる）、時間切れと中止は `AbortSignal` の理由
+（`TimeoutError`・`AbortError`）をそのまま投げます。ただし `claude` は、API の失敗（例: 存在しないモデルの名前）のときも、終了コード 1 と一緒に
+失敗の JSON（`is_error: true`）を標準出力に書くので、それは投げずに `errorCode`・`errorMessage` の返事にします。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/models/claude_cli_llm.ts` の `execCommand` | `spawn` で子プロセスを起動する。標準入力は閉じる。起動できない（`ENOENT` など）・終了コードが 0 でないときは `ClaudeCliError`。`signal` が止まったら子プロセスを止め、`signal.reason` を投げる。はじめから止まっていれば起動しない | `google_llm.ts` 331 行の `this.apiClient.models.generateContent(params)`（API を呼ぶ所） |
+| 同じファイルの `ClaudeCliError` | 子プロセスの失敗。`exitCode`・`stdout`・`stderr` を持つ | — |
+| 同じファイルの `parseClaudeResult` | 標準出力を `JSON.parse` する。読めない・オブジェクトでなければ `ClaudeCliError`（出力は 200 文字で切ってエラーの文に入れる） | — |
+| 同じファイルの `generateContentAsync` の `stream`・`abortSignal` | 本物と同じ 3 つの引数にした。`AbortSignal.timeout(timeoutMs)` と `abortSignal` を `AbortSignal.any` で 1 つにまとめて `runCommand` に渡す。終了コードが 0 でなくても、標準出力が失敗の JSON なら、それを読む | `google_llm.ts` の `generateContentAsync`（205〜209 行）と、`abortSignal` を `config` に入れる 282〜284 行 |
+| 同じファイルの `ClaudeCliLlmParams.timeoutMs` | 時間切れまでのミリ秒（既定は 120000 ＝ 2 分。この値は決めたもの） | 本物の `google_llm.ts` には無い |
+| 同じファイルの `toUsageMetadata` | `claude` の `usage` を、本物と同じ名前の項目に直す: `promptTokenCount` ＝ `input_tokens`＋`cache_creation_input_tokens`＋`cache_read_input_tokens`、`cachedContentTokenCount` ＝ `cache_read_input_tokens`、`candidatesTokenCount` ＝ `output_tokens`、`totalTokenCount` ＝ その和 | `llm_response.ts` の `createLlmResponse` の `usageMetadata`（174 行） |
+| 同じファイルの `toLlmResponse` | 使用量を、うまくいったときも失敗したときも `usageMetadata` に入れる。`is_error` で `api_error_status` があれば、その番号を `errorCode` にする | `llm_response.ts` 183・193・205・213 行、`llm_agent.ts` の `runAndHandleError` の `String(errorResponse.error.code …)`（3457 行） |
+| `src/models/llm_response.ts` の `usageMetadata`、`src/genai_types.ts` の `GenerateContentResponseUsageMetadata` | 使用量の項目と型 | `llm_response.ts` 82 行（型は `@google/genai` のもの） |
+| `examples/ep06.ts` | 呼ぶ側の例（`npm run ep06 -- <場合>`。`ok`・`model`・`timeout`・`abort` は `claude` を 1 回起動する。`missing`・`broken` は `claude` を呼ばない） | `llm_agent.ts` の `callLlmAsync`（呼ぶ行）と `runAndHandleError`（`catch`） |
+| `examples/broken_claude.mjs` | 壊れた JSON を書く偽物のコマンド | — |
+| `test/ep06_failures.test.ts` | 上の動きのテスト 25 個（`execCommand` は `claude` の代わりに `node` を起動して確かめる） | — |
+
+`claude` の JSON の `subtype` は、`is_error` が `true` でも `success` のことがあります（存在しないモデルの名前で確かめた。claude 2.1.346）。
+そのため、`errorCode` には `subtype` より先に `api_error_status`（このときは 404）を使います。
+
+作らなかったもの: 失敗したときにもう一度呼ぶこと（本物は `@google/genai` の `retryOptions` を `httpOptions` に入れて SDK に任せる。`google_llm.ts` 352 行）、
+エラーを返事に直す呼ぶ側（本物の `runAndHandleError`。エージェントのループの回で作ります）、
+プラグインの `onModelErrorCallback`、使用量の `thoughtsTokenCount` などの細かい項目、`claude` の `total_cost_usd`。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -204,6 +242,7 @@ $ npm run ep02      # 第 2 回の実行例（node examples/ep02.ts）
 $ npm run ep03      # 第 3 回の実行例（claude コマンドを 1 回呼ぶ。ログイン済みの claude が要る）
 $ npm run ep04      # 第 4 回の実行例（node examples/ep04.ts。モデルは呼ばない）
 $ npm run ep05      # 第 5 回の実行例（claude コマンドを 1 回呼ぶ。ログイン済みの claude が要る）
+$ npm run ep06 -- ok      # 第 6 回の実行例（ok・model・timeout・abort は claude を 1 回起動する。missing・broken は呼ばない）
 ```
 
 ## 作り
@@ -215,7 +254,7 @@ $ npm run ep05      # 第 5 回の実行例（claude コマンドを 1 回呼ぶ
 - `src/index.ts` … 入口。回が進むごとに、ここから部品を出す。
 - `src/models/` … モデルの口（`BaseLlm`）と、渡すもの・返るもの。偽物のモデル（`ScriptedLlm`）と、`claude` コマンドを呼ぶモデル（`ClaudeCliLlm`）。
 - `src/tools/` … 道具の土台（`BaseTool`）と、関数を道具にする `FunctionTool`。
-- `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため。
+- `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
 - `examples/` … 回ごとの実行例。
 - `test/` … 回ごとのテスト。
 

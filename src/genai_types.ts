@@ -73,3 +73,18 @@ export interface FunctionDeclaration {
 export interface Tool {
   functionDeclarations?: FunctionDeclaration[];
 }
+
+// 第 6 回: 使用量の型。これも、本物は @google/genai のものを使う
+// （adk-js/core/src/models/llm_response.ts の usageMetadata?: GenerateContentResponseUsageMetadata）。
+
+/** 1 回の呼び出しで使ったトークンの数。本物には、ほかにも多くの項目がある */
+export interface GenerateContentResponseUsageMetadata {
+  /** 読み込んだ（入力の）トークン */
+  promptTokenCount?: number;
+  /** そのうち、キャッシュから読んだトークン */
+  cachedContentTokenCount?: number;
+  /** 書いた（返事の）トークン */
+  candidatesTokenCount?: number;
+  /** 合わせたトークン */
+  totalTokenCount?: number;
+}
