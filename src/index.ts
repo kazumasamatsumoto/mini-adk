@@ -57,3 +57,17 @@ export type { EventActions } from './events/event_actions.ts';
 export { Context } from './agents/context.ts';
 export { newInvocationContextId } from './agents/invocation_context.ts';
 export { mergeParallelFunctionResponseEvents } from './agents/functions.ts';
+
+// 第 9 回: Session と SessionService（会話を覚える。getSession・appendEvent・InMemorySessionService）
+export { createSession } from './sessions/session.ts';
+export type { CompositeSessionKey, Session } from './sessions/session.ts';
+export { BaseSessionService, upsertSessionEvent } from './sessions/base_session_service.ts';
+export type {
+  AppendEventRequest,
+  CreateSessionRequest,
+  DeleteSessionRequest,
+  GetSessionConfig,
+  GetSessionRequest,
+} from './sessions/base_session_service.ts';
+export { InMemorySessionService } from './sessions/in_memory_session_service.ts';
+export { getContents } from './agents/processors/content_processor_utils.ts';

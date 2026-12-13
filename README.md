@@ -30,6 +30,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep06` | 第 6 回 claude コマンドをモデルにする ③ | `ClaudeCliLlm` の失敗・時間切れ・使用量（`spawn` で起動する `execCommand`・`ClaudeCliError`・`parseClaudeResult`・`timeoutMs` と `abortSignal`・`toUsageMetadata` と `LlmResponse.usageMetadata`） |
 | `ep07` | 第 7 回 エージェントループ | `LlmAgent`（`runAsync` → `runAsyncImpl` の `while (true)` → `runOneStepAsync` → `callLlmAsync`・`postprocess`・`runAndHandleError`）・道具を動かす `handleFunctionCallsAsync`・最小の `Event` と `isFinalResponse`・`getFunctionCalls`・`getFunctionResponses`・`populateClientFunctionCallId`・`maxLlmCalls` と `LlmCallsLimitExceededError`・`convertFunctionPartsToText` |
 | `ep08` | 第 8 回 Event | `Event` の項目（`id`・`invocationId`・`author`・`actions`・`longRunningToolIds`・`branch`・`timestamp`）と作る関数 `createEvent`・`createNewEventId`・`EventActions` と `createEventActions`・`isDefaultEventActions`・`mergeEventActions`・道具が `actions` を書く所 `Context`（`actions` だけ）・`mergeParallelFunctionResponseEvents`・`newInvocationContextId`・`isFinalResponse` が `skipSummarization` を見る |
+| `ep09` | 第 9 回 Session と SessionService | `Session` と `createSession`・`BaseSessionService`（`getOrCreateSession`・`appendEvent`）と `upsertSessionEvent`・`InMemorySessionService`（`createSession`・`getSession`・`deleteSession`・`appendEvent`）・セッションの出来事から依頼の `contents` を組み直す `getContents`・`LlmAgent.runAsync` の `session` と `invocationId` |
 
 続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
 
@@ -309,6 +310,45 @@ mini-adk も同じ形にしました。子プロセスの失敗は `ClaudeCliErr
 作らなかったもの: `isEvent`、出来事の名前の書き方を変える `transformToCamelCaseEvent`・`transformToSnakeCaseEvent`（保存用）、`stringifyContent`・`getEventTokens`・思考（thought）の扱い、
 長く動く道具（`longRunningToolIds` は、いつも空）、認証と人の確認の頼み、ストリーミング（`partial`、第 17 回）。
 
+### 第 9 回 Session と SessionService（`ep09`）
+
+会話を覚えるための入れ物 `Session` と、それをしまう係 `InMemorySessionService` を作りました。
+`Session` は、`id`・`appName`・`userId`・`state`・`events`（これまでの出来事）・`lastUpdateTime` を持つだけのオブジェクトです。
+`InMemorySessionService` は、セッションをメモリの中の表（`appName` → `userId` → `sessionId`）にしまい、
+`createSession` で作り、`getSession` で取り出し、`appendEvent` で出来事を 1 つ足します。
+
+`getSession` が返すのは、しまってあるものの**写し**です（本物は lodash の `cloneDeep`。`core/src/sessions/in_memory_session_service.ts` 133〜134 行）。
+写しの `events` に `push` しても、しまってあるものは変わりません。それでも会話が残るのは、`appendEvent` が、
+渡された写しと、しまってあるものの**両方**に足すからです（同じファイルの 296 行の `super.appendEvent({session, event})` と、
+342〜343 行の `super.appendEvent({session: storageSession, event})`。足す所は `core/src/sessions/base_session_service.ts` 170〜198 行・`upsertSessionEvent` 241〜248 行）。
+
+本物では、呼ぶ側は `Runner` です。`runAsync` の中で `getSession`（`core/src/runner/runner.ts` 433 行 → 316〜325 行）、
+質問を `appendEvent`（700〜703 行）、エージェントの出来事を 1 つずつ `appendEvent`（1216〜1219 行）します。
+エージェントは一歩ごとに `session.events` から依頼の `contents` を組み直します
+（`core/src/agents/processors/content_request_processor.ts` 162〜179 行 → `content_processor_utils.ts` の `getContents`）。
+mini-adk にはまだ `Runner` が無いので（第 10 回）、実行例 `examples/ep09.ts` の `turn` が、同じ順に手で呼びます。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/sessions/session.ts` | `Session`・`CompositeSessionKey`・`createSession` | `core/src/sessions/session.ts` 12〜80 行 |
+| `src/sessions/base_session_service.ts` | `BaseSessionService`（`createSession`・`getSession`・`deleteSession` は抽象。`getOrCreateSession`・`appendEvent` は中身あり）・`upsertSessionEvent`・要求の型 | `core/src/sessions/base_session_service.ts` 19〜248 行 |
+| `src/sessions/in_memory_session_service.ts` | `InMemorySessionService`。表は 3 段とも `Object.create(null)`。返すのは `structuredClone` の写し。`getSession` の `config`（`numRecentEvents`・`afterTimestamp`）。`appendEvent` は写しとしまったものの両方に足し、`lastUpdateTime` を出来事の `timestamp` にする | `core/src/sessions/in_memory_session_service.ts` 48〜349 行 |
+| `src/agents/processors/content_processor_utils.ts` | `getContents`。`content` のある出来事の `content` を、写して順に並べる | `core/src/agents/processors/content_processor_utils.ts` の `getContents`（65〜113 行） |
+| `src/agents/llm_agent.ts` | `runAsync` に `session`（渡すと、一歩ごとに `getContents(session.events)` で依頼を作る）と `invocationId` を足した。`newMessage` と `session` は、どちらか 1 つ | `core/src/agents/processors/content_request_processor.ts` 151〜179 行、`core/src/runner/runner.ts` の `runAsync` の `invocationId` |
+| `examples/ep09.ts` | 呼ぶ側の例（`npm run ep09 -- copy`・`scripted`・`claude`・`forget`。`claude` と `forget` は claude を 2 回起動する） | `core/src/runner/runner.ts` の `runAsync`（第 10 回で `Runner` にする） |
+| `test/ep09_session.test.ts` | 上の動きのテスト 29 個（`claude` は呼ばない） | — |
+
+本物との違い:
+
+- 状態の決まり（`app:`・`user:`・`temp:` で始まる項目と、`appState`・`userState`・`mergeStates`）は第 11 回です。今は `actions.stateDelta` を、そのまま `session.state` に書きます
+  （本物は `defineStateProperty` で書き、`__proto__` という名前の項目も安全に扱います。mini-adk はふつうの代入です）。
+- 出来事にまだ `partial` が無いので（第 17 回）、`appendEvent` の最初の `if (event.partial) return event;` がありません。
+- `getContents` は、枝（`branch`）・ほかのエージェントの発言の書き直し・関数の結果の並べ直し・`adk-` の id の取り外しをしません。
+- 警告は `console.warn` です（本物は `logger.warn`）。
+- 本物と同じく、同じ `sessionId` でもう一度 `createSession` すると、しまってあるものを黙って置き換えます（エラーにしません）。
+
+作らなかったもの: `listSessions`、`DatabaseSessionService`・`VertexAiSessionService`、`StaleSessionError`、`Runner`（第 10 回）、`State`（第 11 回）。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -324,6 +364,7 @@ $ npm run ep05      # 第 5 回の実行例（claude コマンドを 1 回呼ぶ
 $ npm run ep06 -- ok      # 第 6 回の実行例（ok・model・timeout・abort は claude を 1 回起動する。missing・broken は呼ばない）
 $ npm run ep07 -- claude  # 第 7 回の実行例（エージェントのループ。claude を 2 回くらい起動する。scripted・limit は呼ばない）
 $ npm run ep08 -- scripted  # 第 8 回の実行例（出来事の項目。skip・merge・break も claude を呼ばない。claude は 2 回くらい起動する）
+$ npm run ep09 -- copy      # 第 9 回の実行例（getSession の写しと appendEvent。scripted も claude を呼ばない。claude・forget は 2 回起動する）
 ```
 
 ## 作り
@@ -337,6 +378,7 @@ $ npm run ep08 -- scripted  # 第 8 回の実行例（出来事の項目。skip�
 - `src/tools/` … 道具の土台（`BaseTool`）と、関数を道具にする `FunctionTool`。
 - `src/agents/` … エージェント（`LlmAgent`）と、道具を動かす `handleFunctionCallsAsync`（第 7 回から）。
 - `src/events/` … 出来事（`Event`）と、それを読む関数（第 7 回から）。出来事に付く「したこと」（`EventActions`。第 8 回から）。
+- `src/sessions/` … 会話の入れ物（`Session`）と、それをしまう係（`InMemorySessionService`。第 9 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
 - `examples/` … 回ごとの実行例。
 - `test/` … 回ごとのテスト。

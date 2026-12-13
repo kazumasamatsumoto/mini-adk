@@ -10,6 +10,11 @@
 //
 // 第 8 回: 出来事を createEvent で作るようにした。1 回の実行に invocationId を付け（runAsync）、一歩の最初に
 // modelResponseEvent を作り（本物の 2615〜2619 行）、返事をそれに重ねて出来事にする（postprocess。本物の 2830〜2835 行）。
+//
+// 第 9 回: runAsync に session を渡せるようにした。渡すと、一歩ごとに session.events から依頼の contents を組み直す
+// （本物の CONTENT_REQUEST_PROCESSOR が getContents(invocationContext.session.events, …) を呼ぶ所。
+// processors/content_request_processor.ts 162〜179 行）。出来事を session に足すのは呼ぶ側
+// （本物では Runner が sessionService.appendEvent を呼ぶ。runner.ts 700 行・1216 行。mini-adk の Runner は第 10 回）。
 import type { Content } from '../genai_types.ts';
 import { handleFunctionCallsAsync } from './functions.ts';
 import { createEvent, getFunctionCalls, isFinalResponse, populateClientFunctionCallId } from '../events/event.ts';
@@ -19,6 +24,8 @@ import type { LlmRequest } from '../models/llm_request.ts';
 import type { LlmResponse } from '../models/llm_response.ts';
 import type { BaseTool } from '../tools/base_tool.ts';
 import { newInvocationContextId } from './invocation_context.ts';
+import { getContents } from './processors/content_processor_utils.ts';
+import type { Session } from '../sessions/session.ts';
 
 /** モデルを呼んだ回数が上限を超えた（本物では agents/invocation_context.ts 194 行） */
 export class LlmCallsLimitExceededError extends Error {
@@ -44,9 +51,14 @@ export interface RunConfig {
   maxLlmCalls?: number;
 }
 
-/** runAsync に渡すもの。本物の Runner.runAsync の newMessage・runConfig・abortSignal にあたる */
+/** runAsync に渡すもの。本物の Runner.runAsync の newMessage・runConfig・abortSignal・invocationId にあたる */
 export interface RunAsyncParams {
-  newMessage: Content;
+  /** 質問。session を渡すときは渡さない（質問は、呼ぶ側が appendEvent で session に足しておく） */
+  newMessage?: Content;
+  /** 第 9 回: 会話の入れ物。渡すと、一歩ごとに session.events から contents を組み直す */
+  session?: Session;
+  /** 第 9 回: 1 回の実行の id。無ければ作る */
+  invocationId?: string;
   runConfig?: RunConfig;
   abortSignal?: AbortSignal;
 }
@@ -57,7 +69,10 @@ export interface RunAsyncParams {
  */
 export interface RunContext {
   invocationId: string;
+  /** session が無いときの、これまでの発言 */
   contents: Content[];
+  /** 第 9 回: 会話の入れ物。あれば contents の代わりに session.events を読む */
+  session?: Session;
   abortSignal?: AbortSignal;
   maxLlmCalls: number;
   numberOfLlmCalls: number;
@@ -80,10 +95,14 @@ export class LlmAgent {
   }
 
   /** 入口。質問を 1 つ受け取り、出来事を順に返す（本物では BaseAgent.runAsync と Runner.runAsync の役） */
-  async *runAsync({ newMessage, runConfig, abortSignal }: RunAsyncParams): AsyncGenerator<Event, void, void> {
+  async *runAsync({ newMessage, session, invocationId, runConfig, abortSignal }: RunAsyncParams): AsyncGenerator<Event, void, void> {
+    if ((newMessage === undefined) === (session === undefined)) {
+      throw new Error('newMessage か session のどちらか 1 つを渡す');
+    }
     const context: RunContext = {
-      invocationId: newInvocationContextId(),
-      contents: [newMessage],
+      invocationId: invocationId ?? newInvocationContextId(),
+      contents: newMessage ? [newMessage] : [],
+      session,
       abortSignal,
       maxLlmCalls: runConfig?.maxLlmCalls ?? LlmAgent.DEFAULT_MAX_LLM_CALLS,
       numberOfLlmCalls: 0,
@@ -104,8 +123,8 @@ export class LlmAgent {
           return;
         }
         lastEvent = event;
-        // 本物では Runner が Session に足す所。次の一歩の contents になる
-        if (event.content) {
+        // session が無いときだけ、ここで覚える（session があれば、呼ぶ側が appendEvent で足す）
+        if (event.content && !context.session) {
           context.contents.push(event.content);
         }
         yield event;
@@ -120,8 +139,9 @@ export class LlmAgent {
   /** 一歩。依頼を組み立て、モデルを 1 回呼び、返事を出来事にし、関数呼び出しがあれば道具を動かす */
   private async *runOneStepAsync(context: RunContext): AsyncGenerator<Event, void, void> {
     // 一歩ごとに、依頼を新しく作る（本物も 2497〜2501 行で毎回作る）
+    // session があれば、その出来事の列から contents を組み直す（本物の CONTENT_REQUEST_PROCESSOR）
     const llmRequest: LlmRequest = {
-      contents: [...context.contents],
+      contents: context.session ? getContents(context.session.events) : [...context.contents],
       toolsDict: Object.create(null) as Record<string, BaseTool>,
       config: this.instruction ? { systemInstruction: this.instruction } : {},
     };
