@@ -71,3 +71,9 @@ export type {
 } from './sessions/base_session_service.ts';
 export { InMemorySessionService } from './sessions/in_memory_session_service.ts';
 export { getContents } from './agents/processors/content_processor_utils.ts';
+
+// 第 10 回: Runner（全部をつなぐ。セッションを取り出す → 質問を足す → agent.runAsync → 出来事を足して yield）
+export { Runner } from './runner/runner.ts';
+export type { RunEphemeralParams, RunnerConfig, RunnerRunAsyncParams } from './runner/runner.ts';
+export { InMemoryRunner } from './runner/in_memory_runner.ts';
+export { SessionNotFoundError } from './errors/session_not_found_error.ts';

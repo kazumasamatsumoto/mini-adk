@@ -18,7 +18,8 @@
     "ep06": "node examples/ep06.ts",
     "ep07": "node examples/ep07.ts",
     "ep08": "node examples/ep08.ts",
-    "ep09": "node examples/ep09.ts"
+    "ep09": "node examples/ep09.ts",
+    "ep10": "node examples/ep10.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"

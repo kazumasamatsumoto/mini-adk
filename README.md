@@ -31,6 +31,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep07` | 第 7 回 エージェントループ | `LlmAgent`（`runAsync` → `runAsyncImpl` の `while (true)` → `runOneStepAsync` → `callLlmAsync`・`postprocess`・`runAndHandleError`）・道具を動かす `handleFunctionCallsAsync`・最小の `Event` と `isFinalResponse`・`getFunctionCalls`・`getFunctionResponses`・`populateClientFunctionCallId`・`maxLlmCalls` と `LlmCallsLimitExceededError`・`convertFunctionPartsToText` |
 | `ep08` | 第 8 回 Event | `Event` の項目（`id`・`invocationId`・`author`・`actions`・`longRunningToolIds`・`branch`・`timestamp`）と作る関数 `createEvent`・`createNewEventId`・`EventActions` と `createEventActions`・`isDefaultEventActions`・`mergeEventActions`・道具が `actions` を書く所 `Context`（`actions` だけ）・`mergeParallelFunctionResponseEvents`・`newInvocationContextId`・`isFinalResponse` が `skipSummarization` を見る |
 | `ep09` | 第 9 回 Session と SessionService | `Session` と `createSession`・`BaseSessionService`（`getOrCreateSession`・`appendEvent`）と `upsertSessionEvent`・`InMemorySessionService`（`createSession`・`getSession`・`deleteSession`・`appendEvent`）・セッションの出来事から依頼の `contents` を組み直す `getContents`・`LlmAgent.runAsync` の `session` と `invocationId` |
+| `ep10` | 第 10 回 Runner | `Runner`（`runAsync` → `resolveSession` でセッションを取り出す → `appendNewMessageToSession` で質問を足す → `agent.runAsync` → `processAndAppendEvent` で出来事を足してから `yield`）・`runEphemeral`・`autoCreateSession`・`InMemoryRunner`・`SessionNotFoundError` |
 
 続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
 
@@ -349,6 +350,42 @@ mini-adk にはまだ `Runner` が無いので（第 10 回）、実行例 `exam
 
 作らなかったもの: `listSessions`、`DatabaseSessionService`・`VertexAiSessionService`、`StaleSessionError`、`Runner`（第 10 回）、`State`（第 11 回）。
 
+### 第 10 回 Runner（`ep10`）
+
+全部をつなぐ係 `Runner` を作りました。呼ぶ側は `runner.runAsync({ userId, sessionId, newMessage })` を `for await` で回すだけです。
+第 9 回の実行例が手で書いていた「セッションを取り出す → 質問を足す → エージェントを回す → 出来事を足す」を、`Runner` が本物と同じ順に引き受けます。
+
+本物の `Runner.runAsync`（`core/src/runner/runner.ts` 391〜402 行）は `runAsyncInternal`（404〜593 行）に入り、
+`resolveSession`（433 行 → 316〜325 行）でセッションを取り出します。無ければ `SessionNotFoundError`（439〜447 行。`autoCreateSession` が `true` なら `getOrCreateSession` で作る）。
+質問は `setupContextForNewInvocation` → `handleNewMessage` → `appendNewMessageToSession`（651〜704 行）が、`author` が `user` の出来事にして `appendEvent` します（700〜703 行）。
+そのあと `runAsyncWithPlugins`（944〜1020 行）が `runRoot`（1162〜1171 行。`agent.runAsync(invocationContext)` を回す）を `for await` で回し、
+出来事を 1 つ受けるたびに `processAndAppendEvent`（989〜992 行 → 1179〜1222 行。`appendEvent` は 1216〜1219 行）で**足してから** `yield` します（997 行）。
+そのため、呼ぶ側が出来事を受け取った時点で、その出来事はもうセッションにしまってあります。
+
+`InMemoryRunner`（`core/src/runner/in_memory_runner.ts` 38〜86 行）は、しまう係に `InMemorySessionService` を入れた `Runner` です（`appName` の既定は `'InMemoryRunner'`）。
+`runEphemeral`（`runner.ts` 336〜368 行）は、使い捨てのセッションを作って回し、`finally` で消します。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/runner/runner.ts` の `Runner` | `constructor`（`appName`・`agent`・`sessionService`・`autoCreateSession`）・`resolveSession`・`runEphemeral`・`runAsync`・`appendNewMessageToSession`・`processAndAppendEvent` | `core/src/runner/runner.ts` の同じ名前のもの（274〜308・316〜325・336〜368・391〜593・651〜704・1179〜1222 行） |
+| 同じファイルの `RunnerConfig`・`RunnerRunAsyncParams`・`RunEphemeralParams` | 渡すものの型 | `runner.ts` の `RunnerConfig`（126〜201 行）と、`runAsync`・`runEphemeral` の引数 |
+| `src/runner/in_memory_runner.ts` の `InMemoryRunner` | `Runner` を継ぎ、`InMemorySessionService` を入れる | `core/src/runner/in_memory_runner.ts` |
+| `src/errors/session_not_found_error.ts` の `SessionNotFoundError` | セッションが見つからないときのエラー | `core/src/errors/session_not_found_error.ts` |
+| `examples/ep10.ts` | 呼ぶ側の例（`npm run ep10 -- order`・`break`・`missing`・`ephemeral`・`claude`。`claude` だけが claude を 2 回起動する） | `Runner.runAsync` を `for await` で回す側 |
+| `test/ep10_runner.test.ts` | 上の動きのテスト 22 個（`claude` は呼ばない） | — |
+
+本物との違い:
+
+- 本物は、実行の文脈（`InvocationContext`）を作ってエージェントに渡します（`createInvocationContext`、595〜649 行）。mini-adk は第 12 回まで `InvocationContext` が無いので、
+  `agent.runAsync({ session, invocationId, runConfig, abortSignal })` をそのまま渡します。`LlmAgent` は第 9 回のままです。
+- プラグイン（`beforeRun`・`onUserMessage`・`onEvent`・`afterRun` のコールバック）、止まった実行の再開（`resumabilityConfig`）、ワークフロー、ファイル（`artifactService`）、記憶（`memoryService`）、
+  出来事の圧縮（`eventsCompactionConfig`）、実行の記録（`recordInvocation`）、道具の後片付け（`close`）、止めたときの出来事を作る `synthesizeAbortEvents` は作っていません。
+- 質問と一緒に状態の変更を渡す `stateDelta` は、State の回（第 11 回）で作ります。`customMetadata`・ライブ（`runLive`）も作っていません。
+- `appName` は必ず渡します（本物は `app` から取れるので省ける）。
+- 止めたときは、本物と同じく、受け取ったあと（`processAndAppendEvent` の前と後）に `abortSignal` を見て `break` します。
+
+作らなかったもの: `App`、`isRunner`、`runLive`、`close` と `Symbol.asyncDispose`、`InMemoryArtifactService`・`InMemoryMemoryService`。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -365,6 +402,7 @@ $ npm run ep06 -- ok      # 第 6 回の実行例（ok・model・timeout・abort
 $ npm run ep07 -- claude  # 第 7 回の実行例（エージェントのループ。claude を 2 回くらい起動する。scripted・limit は呼ばない）
 $ npm run ep08 -- scripted  # 第 8 回の実行例（出来事の項目。skip・merge・break も claude を呼ばない。claude は 2 回くらい起動する）
 $ npm run ep09 -- copy      # 第 9 回の実行例（getSession の写しと appendEvent。scripted も claude を呼ばない。claude・forget は 2 回起動する）
+$ npm run ep10 -- order     # 第 10 回の実行例（Runner。break・missing・ephemeral も claude を呼ばない。claude は 2 回起動する）
 ```
 
 ## 作り
@@ -379,6 +417,7 @@ $ npm run ep09 -- copy      # 第 9 回の実行例（getSession の写しと ap
 - `src/agents/` … エージェント（`LlmAgent`）と、道具を動かす `handleFunctionCallsAsync`（第 7 回から）。
 - `src/events/` … 出来事（`Event`）と、それを読む関数（第 7 回から）。出来事に付く「したこと」（`EventActions`。第 8 回から）。
 - `src/sessions/` … 会話の入れ物（`Session`）と、それをしまう係（`InMemorySessionService`。第 9 回から）。
+- `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
 - `examples/` … 回ごとの実行例。
 - `test/` … 回ごとのテスト。

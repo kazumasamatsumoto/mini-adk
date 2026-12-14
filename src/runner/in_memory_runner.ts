@@ -1,0 +1,18 @@
+// 第 10 回: しまう係に InMemorySessionService を入れた Runner。
+// 本物では adk-js/core/src/runner/in_memory_runner.ts の class InMemoryRunner（38〜86 行）。
+// 本物は、ファイル（artifact）と記憶（memory）の係も、メモリの中のものを入れる。mini-adk にはまだ無いので、セッションだけ。
+import type { LlmAgent } from '../agents/llm_agent.ts';
+import { InMemorySessionService } from '../sessions/in_memory_session_service.ts';
+import { Runner } from './runner.ts';
+
+export class InMemoryRunner extends Runner {
+  constructor(params: { agent: LlmAgent; appName?: string }) {
+    const { agent, appName } = params;
+
+    super({
+      appName: appName ?? 'InMemoryRunner',
+      agent,
+      sessionService: new InMemorySessionService(),
+    });
+  }
+}
