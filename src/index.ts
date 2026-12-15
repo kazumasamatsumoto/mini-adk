@@ -77,3 +77,11 @@ export { Runner } from './runner/runner.ts';
 export type { RunEphemeralParams, RunnerConfig, RunnerRunAsyncParams } from './runner/runner.ts';
 export { InMemoryRunner } from './runner/in_memory_runner.ts';
 export { SessionNotFoundError } from './errors/session_not_found_error.ts';
+
+// 第 11 回: State（stateDelta と、指示文の {key} への埋め込み）
+export { State } from './sessions/state.ts';
+export { mergeStates, trimTempDeltaState } from './sessions/base_session_service.ts';
+export { ReadonlyContext } from './agents/readonly_context.ts';
+export { injectSessionState } from './agents/instructions.ts';
+export type { InstructionProvider } from './agents/llm_agent.ts';
+export { appendInstructions } from './models/llm_request.ts';

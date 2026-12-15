@@ -13,7 +13,7 @@ export interface EventActions {
   /** true なら、道具の結果をモデルに読ませて言い直させない（この出来事で止めてよい）。関数の結果の出来事で使う */
   skipSummarization?: boolean;
 
-  /** 状態（state）をこう変えた、という差分。キーと値（第 11 回で使う） */
+  /** 状態（state）をこう変えた、という差分。キーと値（第 11 回から、道具の state.set と outputKey が書き、appendEvent が state に移す） */
   stateDelta: { [key: string]: unknown };
 
   /** ファイル（artifact）をこう変えた、という差分。キーはファイルの名前、値は版 */
@@ -94,7 +94,7 @@ function deepMergeRecords(base: Record<string, unknown>, incoming: Record<string
  * stateDelta は中のオブジェクトまで重ね、artifactDelta は項目ごとに重ね、ほかの項目は後のものが勝つ。
  * 道具を同時にいくつか動かしたとき、結果の出来事を 1 つにまとめるのに使う（agents/functions.ts の mergeParallelFunctionResponseEvents）。
  *
- * 本物との違い: 本物は stateDelta の書き込みの順の印（state_write_order.ts の carryDeltaStamp）も運ぶ。mini-adk には、まだ state が無い。
+ * 本物との違い: 本物は stateDelta の書き込みの順の印（state_write_order.ts の carryDeltaStamp）も運ぶ。mini-adk には、書き込みの順の印が無い。
  */
 export function mergeEventActions(sources: Array<Partial<EventActions>>, target?: EventActions): EventActions {
   const result = createEventActions();

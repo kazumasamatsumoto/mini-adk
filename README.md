@@ -32,6 +32,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep08` | 第 8 回 Event | `Event` の項目（`id`・`invocationId`・`author`・`actions`・`longRunningToolIds`・`branch`・`timestamp`）と作る関数 `createEvent`・`createNewEventId`・`EventActions` と `createEventActions`・`isDefaultEventActions`・`mergeEventActions`・道具が `actions` を書く所 `Context`（`actions` だけ）・`mergeParallelFunctionResponseEvents`・`newInvocationContextId`・`isFinalResponse` が `skipSummarization` を見る |
 | `ep09` | 第 9 回 Session と SessionService | `Session` と `createSession`・`BaseSessionService`（`getOrCreateSession`・`appendEvent`）と `upsertSessionEvent`・`InMemorySessionService`（`createSession`・`getSession`・`deleteSession`・`appendEvent`）・セッションの出来事から依頼の `contents` を組み直す `getContents`・`LlmAgent.runAsync` の `session` と `invocationId` |
 | `ep10` | 第 10 回 Runner | `Runner`（`runAsync` → `resolveSession` でセッションを取り出す → `appendNewMessageToSession` で質問を足す → `agent.runAsync` → `processAndAppendEvent` で出来事を足してから `yield`）・`runEphemeral`・`autoCreateSession`・`InMemoryRunner`・`SessionNotFoundError` |
+| `ep11` | 第 11 回 State | `State`（`set` が `session.state` と `stateDelta` の両方に書く）・`Context.state` と `ReadonlyContext`・`appendEvent` の `temp:` の扱い（`trimTempDeltaState`）・`app:` と `user:` の状態（`mergeStates`）・指示文の `{key}` を埋める `injectSessionState`・`appendInstructions`・指示文を返す関数 `InstructionProvider`・`outputKey`・`Runner.runAsync` の `stateDelta` |
 
 続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
 
@@ -341,7 +342,7 @@ mini-adk にはまだ `Runner` が無いので（第 10 回）、実行例 `exam
 
 本物との違い:
 
-- 状態の決まり（`app:`・`user:`・`temp:` で始まる項目と、`appState`・`userState`・`mergeStates`）は第 11 回です。今は `actions.stateDelta` を、そのまま `session.state` に書きます
+- 状態の決まり（`app:`・`user:`・`temp:` で始まる項目と、`appState`・`userState`・`mergeStates`）は第 11 回です。第 9 回の時点では `actions.stateDelta` を、そのまま `session.state` に書きます
   （本物は `defineStateProperty` で書き、`__proto__` という名前の項目も安全に扱います。mini-adk はふつうの代入です）。
 - 出来事にまだ `partial` が無いので（第 17 回）、`appendEvent` の最初の `if (event.partial) return event;` がありません。
 - `getContents` は、枝（`branch`）・ほかのエージェントの発言の書き直し・関数の結果の並べ直し・`adk-` の id の取り外しをしません。
@@ -380,11 +381,72 @@ mini-adk にはまだ `Runner` が無いので（第 10 回）、実行例 `exam
   `agent.runAsync({ session, invocationId, runConfig, abortSignal })` をそのまま渡します。`LlmAgent` は第 9 回のままです。
 - プラグイン（`beforeRun`・`onUserMessage`・`onEvent`・`afterRun` のコールバック）、止まった実行の再開（`resumabilityConfig`）、ワークフロー、ファイル（`artifactService`）、記憶（`memoryService`）、
   出来事の圧縮（`eventsCompactionConfig`）、実行の記録（`recordInvocation`）、道具の後片付け（`close`）、止めたときの出来事を作る `synthesizeAbortEvents` は作っていません。
-- 質問と一緒に状態の変更を渡す `stateDelta` は、State の回（第 11 回）で作ります。`customMetadata`・ライブ（`runLive`）も作っていません。
+- 質問と一緒に状態の変更を渡す `stateDelta` は、第 11 回で足しました。`customMetadata`・ライブ（`runLive`）も作っていません。
 - `appName` は必ず渡します（本物は `app` から取れるので省ける）。
 - 止めたときは、本物と同じく、受け取ったあと（`processAndAppendEvent` の前と後）に `abortSignal` を見て `break` します。
 
 作らなかったもの: `App`、`isRunner`、`runLive`、`close` と `Symbol.asyncDispose`、`InMemoryArtifactService`・`InMemoryMemoryService`。
+
+### 第 11 回 State（`ep11`）
+
+状態（`session.state`。キーと値の入れ物）を、道具が書き、指示文が読めるようにしました。
+
+道具が `toolContext.state.set(key, value)` を呼ぶと、`State` は同じ値を **2 か所**に書きます（`core/src/sessions/state.ts` 128〜135 行）。
+1 つは `value`（実行中の `session.state` そのもの）、もう 1 つは `delta`（この呼び出しの `actions.stateDelta` そのもの）です。
+どちらも、`Context` の `constructor` が `new State(options.invocationContext.session.state, this.eventActions.stateDelta)` で渡した入れ物です（`core/src/agents/context.ts` 97〜100 行）。
+
+`stateDelta` は、道具の結果の出来事に載り（`core/src/agents/functions.ts` 761 行の `actions: toolContext.actions`）、`Runner` の `appendEvent` に届きます
+（`core/src/runner/runner.ts` 1216〜1219 行）。`appendEvent` は、渡された写しと、しまってあるものの両方の `state` に移します
+（`core/src/sessions/in_memory_session_service.ts` 296・343 行 → `core/src/sessions/base_session_service.ts` 170〜234 行）。
+指示文の `{key}` は、一歩ごとに、モデルを呼ぶ前に `session.state` の値で埋まります
+（`core/src/agents/processors/instructions_llm_request_processor.ts` 74〜88・139〜152 行 → `core/src/agents/instructions.ts` 167〜273 行）。
+
+`npm run ep11 -- ways` で、2 か所のうち片方だけに書いて、どこから読めるかを確かめた結果:
+
+| 書き方 | 同時に動いた隣の道具 | 次の一歩の指示文 | 次の質問の指示文 |
+|---|---|---|---|
+| `state.set`（両方） | 読める | 入る | 入る |
+| `session.state` だけ | 読める | 入る | **入らない**（書いたのは写しなので、しまわれない） |
+| `actions.stateDelta` だけ | **読めない**（まだ出来事が届いていない） | 入る（`appendEvent` が写しにも移すため） | 入る |
+
+キーの頭の言葉で、届く範囲が変わります（`npm run ep11 -- prefix`）:
+
+| キー | 届く範囲 |
+|---|---|
+| `memo` | そのセッションだけ |
+| `temp:draft` | その実行の間だけ。出来事からも外れ、しまわれない |
+| `user:name` | 同じアプリの、同じユーザーの全部のセッション |
+| `app:notice` | 同じアプリの全員 |
+
+指示文の `{key}` の決まり: 無い key は `Context variable not found` を投げます（モデルを呼ぶ前。`errorCode` の出来事にはならず、`runAsync` を回している側まで届く）。
+`{key?}` なら、無ければ空の文字。`null` も空の文字。オブジェクトと配列は JSON。`${key}` や、キーの名前として読めない波かっこは、そのまま残ります。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/sessions/state.ts` の `State` | `get`・`set`・`has`・`setDefault`・`hasDelta`・`update`・`toRecord`・`APP_PREFIX`・`USER_PREFIX`・`TEMP_PREFIX` | `core/src/sessions/state.ts` の `class State`（29〜196 行） |
+| `src/sessions/internal_state.ts` の `defineStateProperty` | `__proto__` という名前でも、自分の項目として書く | `core/src/sessions/internal_state.ts` 234〜245 行 |
+| `src/agents/readonly_context.ts` の `ReadonlyContext` | 読むだけの文脈（`state` だけ） | `core/src/agents/readonly_context.ts` 17〜78 行 |
+| `src/agents/context.ts` の `Context` | `ReadonlyContext` を継ぎ、`state` を足した | `core/src/agents/context.ts` 88〜112 行 |
+| `src/agents/instructions.ts` の `injectSessionState` | 指示文の `{key}` を埋める | `core/src/agents/instructions.ts` 48〜318 行 |
+| `src/agents/processors/instructions_llm_request_processor.ts` の `processAgentInstruction` | 指示文が文字なら埋め、関数ならそのまま使う | 同じ名前のファイルの 74〜88 行 |
+| `src/models/llm_request.ts` の `appendInstructions` | 指示文を依頼に足す | `core/src/models/llm_request.ts` 353〜377 行 |
+| `src/agents/llm_agent.ts` | `canonicalInstruction`・`outputKey` と `maybeSaveOutputToState`・道具に `invocationContext` を渡す | `core/src/agents/llm_agent.ts` 1349〜1359・1484〜1586 行 |
+| `src/sessions/base_session_service.ts` | `appendEvent`（`temp:` を先に `state` に書く → 出来事から外す → 残りを書く）・`trimTempDeltaState`・`mergeStates` | `core/src/sessions/base_session_service.ts` 170〜234・253〜271・300〜316 行 |
+| `src/sessions/in_memory_session_service.ts` | `appState`・`userState` の表 | `core/src/sessions/in_memory_session_service.ts` 59〜66・76〜88・322〜340 行 |
+| `src/runner/runner.ts` の `stateDelta` | 質問と一緒に、状態の変更を渡す | `core/src/runner/runner.ts` 688〜698 行 |
+| `examples/ep11.ts` | 実行例（`npm run ep11 -- ways`・`prefix`・`template`・`output`・`claude`。`claude` だけが claude を 3 回くらい起動する） | — |
+| `test/ep11_state.test.ts` | 上の動きのテスト 37 個（`claude` は呼ばない） | — |
+
+本物との違い:
+
+- 書き込みの順の印（`core/src/sessions/state_write_order.ts`）がありません。本物は、遅れて届いた古い `stateDelta` が、あとから書いた新しい値を巻き戻さないように、
+  印を比べて飛ばします（`shouldApplyDeltaWrite`）。同時に動かした道具が同じ key を書いたときの直し（`functions.ts` の `applyLatestStateWrites`）もありません。
+- 書いてよいキーと型を決める `schema`（`StateSchemaError`）、ADK の中だけで使う鍵（`__adk_internal_`）を外す所、`Runner` に渡された `stateDelta` の確かめ（`sanitizeCallerStateDelta`）はありません。
+- 指示文の `{artifact.名前}`（ファイル）と、ワークフローの `{Class.field}` は埋めません（そのまま残ります）。
+- `outputKey` は文章をそのまま書きます。本物は、`outputSchema` があれば JSON として読んでから書き、思考（`thought`）を除き、ほかのエージェントの出来事を飛ばします。
+- `RunContext.session` は、いつもあるようにしました。`session` を渡さずに `agent.runAsync` を呼ぶと、実行の間だけの使い捨てのセッションになります。
+
+作らなかったもの: `globalInstruction`・`staticInstruction`、`outputSchema`、コールバックから `state` を書くこと（第 13 回）。
 
 ## 使い方
 
@@ -403,6 +465,7 @@ $ npm run ep07 -- claude  # 第 7 回の実行例（エージェントのルー�
 $ npm run ep08 -- scripted  # 第 8 回の実行例（出来事の項目。skip・merge・break も claude を呼ばない。claude は 2 回くらい起動する）
 $ npm run ep09 -- copy      # 第 9 回の実行例（getSession の写しと appendEvent。scripted も claude を呼ばない。claude・forget は 2 回起動する）
 $ npm run ep10 -- order     # 第 10 回の実行例（Runner。break・missing・ephemeral も claude を呼ばない。claude は 2 回起動する）
+$ npm run ep11 -- ways      # 第 11 回の実行例（State と指示文の {key}。prefix・template・output も claude を呼ばない。claude は 3 回くらい起動する）
 ```
 
 ## 作り
@@ -416,7 +479,7 @@ $ npm run ep10 -- order     # 第 10 回の実行例（Runner。break・missing�
 - `src/tools/` … 道具の土台（`BaseTool`）と、関数を道具にする `FunctionTool`。
 - `src/agents/` … エージェント（`LlmAgent`）と、道具を動かす `handleFunctionCallsAsync`（第 7 回から）。
 - `src/events/` … 出来事（`Event`）と、それを読む関数（第 7 回から）。出来事に付く「したこと」（`EventActions`。第 8 回から）。
-- `src/sessions/` … 会話の入れ物（`Session`）と、それをしまう係（`InMemorySessionService`。第 9 回から）。
+- `src/sessions/` … 会話の入れ物（`Session`）と、それをしまう係（`InMemorySessionService`。第 9 回から）。状態を読み書きする `State`（第 11 回から）。
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
 - `examples/` … 回ごとの実行例。

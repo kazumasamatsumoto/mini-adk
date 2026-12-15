@@ -4,12 +4,14 @@
 // mini-adk は、handleFunctionCallList を handleFunctionCallsAsync の中にまとめた。
 // 第 8 回: 道具に Context（actions を書く所）を渡し、結果を 1 つずつ createEvent で出来事にして（actions は道具が書いたもの）、
 // mergeParallelFunctionResponseEvents（本物の 990〜1022 行）で 1 つにまとめるようにした。
+// 第 11 回: 道具の Context に invocationContext を渡し、toolContext.state から session.state を読み書きできるようにした（本物の 582〜587 行）。
 import type { FunctionCall, FunctionResponse, Part } from '../genai_types.ts';
 import { createEvent, getFunctionCalls } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
 import { mergeEventActions } from '../events/event_actions.ts';
 import type { BaseTool } from '../tools/base_tool.ts';
 import { Context } from './context.ts';
+import type { RunContext } from './llm_agent.ts';
 
 /** handleFunctionCallsAsync に渡すもの。本物には invocationContext・コールバック・filters などもある */
 export interface HandleFunctionCallsParams {
@@ -21,6 +23,8 @@ export interface HandleFunctionCallsParams {
   author: string;
   /** 結果の出来事の invocationId（本物は invocationContext.invocationId）。省けば空文字 */
   invocationId?: string;
+  /** 第 11 回: 実行の間に持ち回るもの。道具の Context が、ここから session.state を読み書きする */
+  invocationContext?: Pick<RunContext, 'session'>;
 }
 
 /**
@@ -46,14 +50,17 @@ async function executeSingleFunctionCall({
   toolsDict,
   author,
   invocationId,
+  invocationContext,
 }: {
   functionCall: FunctionCall;
   toolsDict: Record<string, BaseTool>;
   author: string;
   invocationId?: string;
+  invocationContext?: Pick<RunContext, 'session'>;
 }): Promise<Event> {
-  // 道具に渡す文脈。道具は actions に「したこと」を書ける
+  // 道具に渡す文脈。道具は actions に「したこと」を書き、state で状態を読み書きできる
   const toolContext = new Context({
+    invocationContext,
     functionCallId: functionCall.id ? functionCall.id : undefined,
   });
   // 自分の項目だけを見る（toString などを道具と取り違えない）
@@ -125,6 +132,7 @@ export async function handleFunctionCallsAsync({
   toolsDict,
   author,
   invocationId,
+  invocationContext,
 }: HandleFunctionCallsParams): Promise<Event | null> {
   const functionCalls = getFunctionCalls(functionCallEvent);
   if (functionCalls.length === 0) {
@@ -132,7 +140,7 @@ export async function handleFunctionCallsAsync({
   }
   const functionResponseEvents = await Promise.all(
     functionCalls.map((functionCall) =>
-      executeSingleFunctionCall({ functionCall, toolsDict, author, invocationId }),
+      executeSingleFunctionCall({ functionCall, toolsDict, author, invocationId, invocationContext }),
     ),
   );
   return mergeParallelFunctionResponseEvents(functionResponseEvents);

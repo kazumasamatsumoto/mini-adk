@@ -8,12 +8,13 @@
 // 本物との違い: プラグイン・再開（resumability）・ワークフロー・ファイル（artifact）・記憶（memory）・圧縮（compaction）・
 // 実行の記録（telemetry）・道具の後片付け（close）は作っていない。実行の文脈（InvocationContext）は第 12 回なので、
 // エージェントには session・invocationId・runConfig・abortSignal をそのまま渡す。
-// 状態の変更（stateDelta）を質問と一緒に渡す口は、State の回（第 11 回）で作る。
+// 第 11 回: 状態の変更（stateDelta）を、質問と一緒に渡せるようにした。質問の出来事の actions に載り、appendEvent が state に移す。
 import { newInvocationContextId } from '../agents/invocation_context.ts';
 import type { LlmAgent, RunConfig } from '../agents/llm_agent.ts';
 import { SessionNotFoundError } from '../errors/session_not_found_error.ts';
 import { createEvent } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
+import { createEventActions } from '../events/event_actions.ts';
 import type { Content } from '../genai_types.ts';
 import type { BaseSessionService } from '../sessions/base_session_service.ts';
 import type { Session } from '../sessions/session.ts';
@@ -30,7 +31,7 @@ export interface RunnerConfig {
   autoCreateSession?: boolean;
 }
 
-/** Runner.runAsync に渡すもの（本物の 391〜400 行のうち、stateDelta と customMetadata を除いたもの） */
+/** Runner.runAsync に渡すもの（本物の 391〜400 行のうち、customMetadata を除いたもの） */
 export interface RunnerRunAsyncParams {
   userId: string;
   sessionId: string;
@@ -38,6 +39,8 @@ export interface RunnerRunAsyncParams {
   invocationId?: string;
   /** 質問。本物では、止まった実行の再開のときは省けるが、mini-adk は再開を作っていないので要る */
   newMessage?: Content;
+  /** 第 11 回: 質問と一緒に入れる、状態の変更 */
+  stateDelta?: Record<string, unknown>;
   runConfig?: RunConfig;
   abortSignal?: AbortSignal;
 }
@@ -122,7 +125,7 @@ export class Runner {
 
     // 2. 質問を、user の出来事にして足す
     const invocationId = params.invocationId || newInvocationContextId();
-    await this.appendNewMessageToSession({ session, invocationId, newMessage });
+    await this.appendNewMessageToSession({ session, invocationId, newMessage, stateDelta: params.stateDelta });
     if (params.abortSignal?.aborted) {
       return;
     }
@@ -152,8 +155,9 @@ export class Runner {
     session: Session;
     invocationId: string;
     newMessage: Content;
+    stateDelta?: Record<string, unknown>;
   }): Promise<void> {
-    const { session, invocationId, newMessage } = params;
+    const { session, invocationId, newMessage, stateDelta } = params;
     if (!newMessage.parts?.length) {
       throw new Error('No parts in the newMessage.');
     }
@@ -161,6 +165,7 @@ export class Runner {
     const event = createEvent({
       invocationId,
       author: 'user',
+      actions: stateDelta ? createEventActions({ stateDelta }) : undefined,
       content: newMessage,
     });
     await this.sessionService.appendEvent({

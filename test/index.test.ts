@@ -3,7 +3,7 @@ import * as miniAdk from '../src/index.ts';
 
 // 入口（src/index.ts）から出しているものを確かめる。回が進むごとに、ここに名前が増える。
 // 型（Content・Part・LlmRequest・LlmResponse・RunCommand など）は実行時には残らないので、ここには出てこない。
-test('入口から出しているクラスと関数（第 10 回の時点）', () => {
+test('入口から出しているクラスと関数（第 11 回の時点）', () => {
   expect(Object.keys(miniAdk).sort()).toEqual([
     'AF_FUNCTION_CALL_ID_PREFIX',
     'BaseLlm',
@@ -17,9 +17,12 @@ test('入口から出しているクラスと関数（第 10 回の時点）', (
     'InMemorySessionService',
     'LlmAgent',
     'LlmCallsLimitExceededError',
+    'ReadonlyContext',
     'Runner',
     'ScriptedLlm',
     'SessionNotFoundError',
+    'State',
+    'appendInstructions',
     'buildClaudeArgs',
     'buildFunctionCallSchema',
     'buildFunctionSystemInstruction',
@@ -36,10 +39,12 @@ test('入口から出しているクラスと関数（第 10 回の時点）', (
     'getFunctionCalls',
     'getFunctionResponses',
     'handleFunctionCallsAsync',
+    'injectSessionState',
     'isDefaultEventActions',
     'isFinalResponse',
     'mergeEventActions',
     'mergeParallelFunctionResponseEvents',
+    'mergeStates',
     'newInvocationContextId',
     'parseClaudeResult',
     'populateClientFunctionCallId',
@@ -48,6 +53,7 @@ test('入口から出しているクラスと関数（第 10 回の時点）', (
     'toJsonSchema',
     'toLlmResponse',
     'toUsageMetadata',
+    'trimTempDeltaState',
     'upsertSessionEvent',
     'zodObjectToSchema',
   ]);

@@ -6,11 +6,14 @@
 // 取り出すときは、しまってあるものの写しを返す（本物は lodash の cloneDeep、mini-adk は Node の structuredClone）。
 // そのため appendEvent は、渡された写しと、しまってあるものの、両方に足す（本物の 296 行と 343 行）。
 //
-// 本物との違い: 状態の app:・user:・temp: の扱い（appState・userState と mergeStates）は第 11 回。listSessions は作っていない。
+// 第 11 回: app: で始まる状態はアプリごと（appState）、user: で始まる状態はアプリとユーザーごと（userState）の表にもしまい、
+// 取り出すときに mergeStates で 1 つにする（本物の 59〜66 行・76〜88 行・110〜114 行・156〜160 行・322〜340 行）。
+//
+// 本物との違い: listSessions は作っていない。
 // 警告は、本物は logger.warn、mini-adk は console.warn。
 import { randomUUID } from 'node:crypto';
 import type { Event } from '../events/event.ts';
-import { BaseSessionService } from './base_session_service.ts';
+import { BaseSessionService, mergeStates } from './base_session_service.ts';
 import type {
   AppendEventRequest,
   CreateSessionRequest,
@@ -19,18 +22,33 @@ import type {
 } from './base_session_service.ts';
 import { createSession } from './session.ts';
 import type { Session } from './session.ts';
+import { State } from './state.ts';
 
 export class InMemorySessionService extends BaseSessionService {
   /** appName → userId → sessionId → Session */
   private sessions: Record<string, Record<string, Record<string, Session>>> = Object.create(null);
+  /** appName → userId → key → 値（user: を外した key） */
+  private userState: Record<string, Record<string, Record<string, unknown>>> = Object.create(null);
+  /** appName → key → 値（app: を外した key） */
+  private appState: Record<string, Record<string, unknown>> = Object.create(null);
 
   async createSession({ appName, userId, state, sessionId }: CreateSessionRequest): Promise<Session> {
+    // はじめの状態も、キーの頭で 3 つに分ける。temp: は入れない
+    const sessionState: Record<string, unknown> = Object.create(null);
+    for (const [key, value] of Object.entries(state ?? {})) {
+      if (this.setScopedState(appName, userId, key, value)) {
+        continue;
+      }
+      if (!key.startsWith(State.TEMP_PREFIX)) {
+        sessionState[key] = value;
+      }
+    }
     const session = createSession({
       // 前後の空白は落とす。空なら作る
       id: sessionId?.trim() || randomUUID(),
       appName,
       userId,
-      state: { ...state },
+      state: sessionState,
       events: [],
       lastUpdateTime: Date.now(),
     });
@@ -45,7 +63,7 @@ export class InMemorySessionService extends BaseSessionService {
 
     this.sessions[appName]![userId]![session.id] = session;
 
-    return structuredClone(session);
+    return this.copyOf(session);
   }
 
   async getSession({ appName, userId, sessionId, config }: GetSessionRequest): Promise<Session | undefined> {
@@ -58,7 +76,7 @@ export class InMemorySessionService extends BaseSessionService {
     }
 
     const session: Session = this.sessions[appName][userId][sessionId];
-    const copiedSession = structuredClone(session);
+    const copiedSession = this.copyOf(session);
 
     if (config) {
       if (config.numRecentEvents) {
@@ -114,11 +132,42 @@ export class InMemorySessionService extends BaseSessionService {
       return event;
     }
 
+    for (const [key, value] of Object.entries(event.actions.stateDelta)) {
+      this.setScopedState(appName, userId, key, value);
+    }
+
     const storageSession: Session = this.sessions[appName][userId][sessionId];
     await super.appendEvent({ session: storageSession, event });
 
     storageSession.lastUpdateTime = event.timestamp;
 
     return event;
+  }
+
+  /** app: と user: で始まる項目を、アプリ・ユーザーの表にしまう。しまったら true（本物は createSession と appendEvent にそれぞれ書く） */
+  private setScopedState(appName: string, userId: string, key: string, value: unknown): boolean {
+    if (key.startsWith(State.APP_PREFIX)) {
+      this.appState[appName] ??= Object.create(null) as Record<string, unknown>;
+      this.appState[appName][key.slice(State.APP_PREFIX.length)] = value;
+      return true;
+    }
+    if (key.startsWith(State.USER_PREFIX)) {
+      this.userState[appName] ??= Object.create(null) as Record<string, Record<string, unknown>>;
+      this.userState[appName][userId] ??= Object.create(null) as Record<string, unknown>;
+      this.userState[appName][userId][key.slice(State.USER_PREFIX.length)] = value;
+      return true;
+    }
+    return false;
+  }
+
+  /** しまってあるものの写し。state は、アプリ・ユーザーの表と合わせて 1 つにする */
+  private copyOf(session: Session): Session {
+    const copiedSession = structuredClone(session);
+    copiedSession.state = mergeStates(
+      this.appState[session.appName],
+      this.userState[session.appName]?.[session.userId],
+      copiedSession.state,
+    );
+    return copiedSession;
   }
 }

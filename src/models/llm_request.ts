@@ -31,6 +31,19 @@ export interface LlmRequest {
   toolsDict?: Record<string, BaseTool>;
 }
 
+/**
+ * 指示文を、依頼に足す（第 11 回）。すでにあれば、空行をはさんで後ろにつなぐ。
+ * 本物では llm_request.ts の appendInstructions（353〜377 行）。本物は、画像などを含む Content も受け取る。
+ */
+export function appendInstructions(llmRequest: LlmRequest, instructions: readonly string[]): void {
+  if (instructions.length === 0) {
+    return;
+  }
+  llmRequest.config ??= {};
+  const current = llmRequest.config.systemInstruction;
+  llmRequest.config.systemInstruction = [...(current ? [current] : []), ...instructions].join('\n\n');
+}
+
 /** registerToolDeclaration に渡すもの */
 export interface RegisterToolDeclarationParams {
   llmRequest: LlmRequest;
