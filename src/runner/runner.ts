@@ -6,11 +6,13 @@
 //   → processAndAppendEvent（1179〜1222 行）で出来事を足してから yield する。
 //
 // 本物との違い: プラグイン・再開（resumability）・ワークフロー・ファイル（artifact）・記憶（memory）・圧縮（compaction）・
-// 実行の記録（telemetry）・道具の後片付け（close）は作っていない。実行の文脈（InvocationContext）は第 12 回なので、
-// エージェントには session・invocationId・runConfig・abortSignal をそのまま渡す。
+// 実行の記録（telemetry）・道具の後片付け（close）は作っていない。
 // 第 11 回: 状態の変更（stateDelta）を、質問と一緒に渡せるようにした。質問の出来事の actions に載り、appendEvent が state に移す。
-import { newInvocationContextId } from '../agents/invocation_context.ts';
-import type { LlmAgent, RunConfig } from '../agents/llm_agent.ts';
+// 第 12 回: 1 回の実行の箱 InvocationContext を作り（本物の 595〜649・805〜813 行）、質問を足す所・エージェント・出来事を足す所に渡す。
+import { InvocationContext, newInvocationContextId, requireAgent } from '../agents/invocation_context.ts';
+import type { LlmAgent } from '../agents/llm_agent.ts';
+import { createRunConfig } from '../agents/run_config.ts';
+import type { RunConfig } from '../agents/run_config.ts';
 import { SessionNotFoundError } from '../errors/session_not_found_error.ts';
 import { createEvent } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
@@ -104,6 +106,7 @@ export class Runner {
   /** 入口。セッションを取り出し、質問を足し、エージェントを回して、出来事を足しては yield する */
   async *runAsync(params: RunnerRunAsyncParams): AsyncGenerator<Event, void, undefined> {
     const { userId, sessionId } = params;
+    const runConfig = createRunConfig(params.runConfig);
     let newMessage = params.newMessage;
     if (newMessage && newMessage.role !== 'user') {
       newMessage = { ...newMessage, role: 'user' };
@@ -123,26 +126,27 @@ export class Runner {
       throw new Error(`Running an agent requires a newMessage. Session: ${sessionId}, User: ${userId}`);
     }
 
-    // 2. 質問を、user の出来事にして足す
-    const invocationId = params.invocationId || newInvocationContextId();
-    await this.appendNewMessageToSession({ session, invocationId, newMessage, stateDelta: params.stateDelta });
-    if (params.abortSignal?.aborted) {
+    // 2. この実行の箱を 1 つ作り、質問を、user の出来事にして足す
+    const invocationContext = this.createInvocationContext({
+      session,
+      runConfig,
+      invocationId: params.invocationId,
+      userContent: newMessage,
+      abortSignal: params.abortSignal,
+    });
+    await this.appendNewMessageToSession({ newMessage, invocationContext, stateDelta: params.stateDelta });
+    if (invocationContext.abortSignal?.aborted) {
       return;
     }
 
-    // 3. エージェントを回し、出来事を 1 つ受けるたびに足してから yield する
-    for await (const event of this.agent.runAsync({
-      session,
-      invocationId,
-      runConfig: params.runConfig,
-      abortSignal: params.abortSignal,
-    })) {
-      if (params.abortSignal?.aborted) {
+    // 3. エージェントに箱を渡して回し、出来事を 1 つ受けるたびに足してから yield する
+    for await (const event of requireAgent(invocationContext).runAsync(invocationContext)) {
+      if (invocationContext.abortSignal?.aborted) {
         break;
       }
 
-      const outputEvent = await this.processAndAppendEvent({ session, invocationId, event });
-      if (params.abortSignal?.aborted) {
+      const outputEvent = await this.processAndAppendEvent({ invocationContext, event });
+      if (invocationContext.abortSignal?.aborted) {
         break;
       }
 
@@ -150,40 +154,58 @@ export class Runner {
     }
   }
 
+  /** 1 回の実行の箱を作る（本物の 595〜649 行） */
+  private createInvocationContext(params: {
+    session: Session;
+    runConfig: RunConfig;
+    invocationId?: string;
+    userContent?: Content;
+    abortSignal?: AbortSignal;
+  }): InvocationContext {
+    const { session, runConfig, userContent, abortSignal } = params;
+    return new InvocationContext({
+      sessionService: this.sessionService,
+      invocationId: params.invocationId || newInvocationContextId(),
+      agent: this.agent,
+      session,
+      userContent,
+      runConfig,
+      abortSignal,
+    });
+  }
+
   /** 質問を、author が user の出来事にして、セッションに足す */
   private async appendNewMessageToSession(params: {
-    session: Session;
-    invocationId: string;
     newMessage: Content;
+    invocationContext: InvocationContext;
     stateDelta?: Record<string, unknown>;
   }): Promise<void> {
-    const { session, invocationId, newMessage, stateDelta } = params;
+    const { newMessage, invocationContext, stateDelta } = params;
     if (!newMessage.parts?.length) {
       throw new Error('No parts in the newMessage.');
     }
 
     const event = createEvent({
-      invocationId,
+      invocationId: invocationContext.invocationId,
       author: 'user',
       actions: stateDelta ? createEventActions({ stateDelta }) : undefined,
       content: newMessage,
     });
     await this.sessionService.appendEvent({
-      session,
+      session: invocationContext.session,
       event,
     });
   }
 
   /** 出来事をセッションに足し、足した出来事を返す（invocationId が無ければ入れる） */
   private async processAndAppendEvent(params: {
-    session: Session;
-    invocationId: string;
+    invocationContext: InvocationContext;
     event: Event;
   }): Promise<Event> {
-    const { session, invocationId, event } = params;
-    const outputEvent = event.invocationId ? event : { ...event, invocationId };
+    const { invocationContext, event } = params;
+    const outputEvent = event.invocationId ? event : { ...event, invocationId: invocationContext.invocationId };
     await this.sessionService.appendEvent({
-      session,
+      session: invocationContext.session,
       event: outputEvent,
     });
     return outputEvent;

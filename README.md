@@ -33,6 +33,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep09` | 第 9 回 Session と SessionService | `Session` と `createSession`・`BaseSessionService`（`getOrCreateSession`・`appendEvent`）と `upsertSessionEvent`・`InMemorySessionService`（`createSession`・`getSession`・`deleteSession`・`appendEvent`）・セッションの出来事から依頼の `contents` を組み直す `getContents`・`LlmAgent.runAsync` の `session` と `invocationId` |
 | `ep10` | 第 10 回 Runner | `Runner`（`runAsync` → `resolveSession` でセッションを取り出す → `appendNewMessageToSession` で質問を足す → `agent.runAsync` → `processAndAppendEvent` で出来事を足してから `yield`）・`runEphemeral`・`autoCreateSession`・`InMemoryRunner`・`SessionNotFoundError` |
 | `ep11` | 第 11 回 State | `State`（`set` が `session.state` と `stateDelta` の両方に書く）・`Context.state` と `ReadonlyContext`・`appendEvent` の `temp:` の扱い（`trimTempDeltaState`）・`app:` と `user:` の状態（`mergeStates`）・指示文の `{key}` を埋める `injectSessionState`・`appendInstructions`・指示文を返す関数 `InstructionProvider`・`outputKey`・`Runner.runAsync` の `stateDelta` |
+| `ep12` | 第 12 回 InvocationContext と ToolContext | `InvocationContext`（1 回の実行で 1 つの箱。`userContent`・`session`・`agent`・`runConfig`・`abortSignal`・`endInvocation`・`incrementLlmCallCount`・`clone`）・`requireAgent`・`createRunConfig`・`ReadonlyContext` と `Context` の読む口（`userContent`・`invocationId`・`userId`・`sessionId`・`agentName`・`session`・`abortSignal`）・別名の `ToolContext` と `CallbackContext`・`LlmAgent.runAsync(invocationContext)` と `createInvocationContext`（自分用の写し）・`processLlmRequest` の `toolContext` |
 
 続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
 
@@ -448,6 +449,55 @@ mini-adk にはまだ `Runner` が無いので（第 10 回）、実行例 `exam
 
 作らなかったもの: `globalInstruction`・`staticInstruction`、`outputSchema`、コールバックから `state` を書くこと（第 13 回）。
 
+### 第 12 回 InvocationContext と ToolContext（`ep12`）
+
+文脈の箱を 2 段にしました。外側の `InvocationContext` は 1 回の実行（質問 1 つ）で 1 つ、内側の `Context` は道具の呼び出し 1 つに 1 つです。
+`ToolContext` は、`Context` を道具の側から呼ぶ名前で、継いだクラスではなく別名です（`core/src/tools/tool_context.ts` 21〜24 行）。
+
+外側の箱は `Runner` が実行のはじめに作り（`core/src/runner/runner.ts` 805〜813 行 → 595〜649 行）、エージェントが自分用に写します
+（`core/src/agents/base_agent.ts` 335 行 → 542〜549 行の `{...parentContext, agent: this}`）。その写しが、一歩・後片付け・道具を動かす所へ渡り、
+`executeSingleFunctionCall` が、関数呼び出し 1 つごとに `new Context({invocationContext, functionCallId, …})` を作ります（`core/src/agents/functions.ts` 582〜587 行）。
+
+| もの | どこにある | 同時に動いた 2 つの道具で |
+|---|---|---|
+| `functionCallId`・`actions`（`stateDelta` など） | `Context` が自分で持つ | 別々 |
+| `userContent`・`invocationId`・`userId`・`sessionId`・`agentName`・`session`・`abortSignal` | `InvocationContext` から引く | 同じ |
+
+`npm run ep12 -- reuse` は、比べるために `Context` を 1 つだけ作って 2 つの道具で使い回します。`functionCallId` が同じになるので、
+それをキーにして書いたものは、あとの道具が上書きします。本物の `requestConfirmation`・`requestCredential` も、`functionCallId` をキーにして
+`actions` に書きます（`core/src/agents/context.ts` 191〜202・251〜267 行）。
+
+エージェントが箱を写すときの決まり（`npm run ep12 -- copy`）:
+
+| 項目 | 写したあと |
+|---|---|
+| `agent` | 自分に差し替わる |
+| `endInvocation` | 別々。道具が `true` にしても、止まるのはそのエージェントのループだけ。呼んだ側の箱は変わらない |
+| `session` | 同じものを指す |
+| モデルを呼んだ回数（`maxLlmCalls` の数え係） | 同じ係を指す。1 回の実行の全員で数える |
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/agents/invocation_context.ts` | `InvocationContext`・`InvocationCostManager`・`LlmCallsLimitExceededError`（`llm_agent.ts` から移した）・`requireAgent` | `core/src/agents/invocation_context.ts` 194〜256・297〜783・1363〜1371 行 |
+| `src/agents/run_config.ts` | `RunConfig` と `createRunConfig`（`llm_agent.ts` から移した） | `core/src/agents/run_config.ts` 292〜333 行 |
+| `src/agents/readonly_context.ts`・`src/agents/context.ts` | 外側の箱を読む口・`functionCallId`・`actions`・`state`・`abortSignal` | 同じ名前のファイルの 17〜78 行・88〜116 行 |
+| `src/tools/tool_context.ts` | 別名 `ToolContext`・`CallbackContext` | 同じ名前のファイルの 21〜24 行 |
+| `src/agents/functions.ts` | `invocationContext` を受け取り、`author` と `invocationId` もそこから取る | `core/src/agents/functions.ts` 71〜73・572〜764 行 |
+| `src/agents/llm_agent.ts` | `runAsync(parentContext)`・`createInvocationContext`・`endInvocation` で止まる・`processLlmRequest` に `toolContext` を渡す | `core/src/agents/base_agent.ts` 328〜371・542〜549 行、`llm_agent.ts` 1734〜1741・2627〜2630・2677〜2682・3149 行 |
+| `src/runner/runner.ts` の `createInvocationContext` | 実行のはじめに箱を作る | `core/src/runner/runner.ts` 595〜649 行 |
+| `examples/ep12.ts` | 実行例（`npm run ep12 -- boxes`・`reuse`・`stop`・`copy`・`claude`。`claude` だけが claude を 2 回くらい起動する） | — |
+| `test/ep12_context.test.ts` | 上の動きのテスト 23 個（`claude` は呼ばない） | — |
+
+本物との違い:
+
+- 箱が持つものは、ここまでの回で作ったものだけです。本物には、ファイル・記憶・認証の係、プラグイン、枝（`branch`）、再開、声の会話なども入ります。
+- `Context` の `saveArtifact`・`searchMemory`・`requestCredential`・`requestConfirmation` などは、その係がまだ無いので作っていません。
+- 第 11 回までの呼び方（`agent.runAsync({ newMessage })`・`new Context()`・`new ReadonlyContext({ session })`）も動くように、
+  `toInvocationContext` と `runWithoutRunner` で `InvocationContext` に直しています。本物は `InvocationContext` だけを受け取ります。
+- 型 `RunContext` は、`InvocationContext` に置き換えました。
+
+作らなかったもの: コールバック（第 13 回。`CallbackContext` は名前だけ）、サブエージェントに箱を渡すこと（第 14 回）、枝（`branch`）。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -466,6 +516,7 @@ $ npm run ep08 -- scripted  # 第 8 回の実行例（出来事の項目。skip�
 $ npm run ep09 -- copy      # 第 9 回の実行例（getSession の写しと appendEvent。scripted も claude を呼ばない。claude・forget は 2 回起動する）
 $ npm run ep10 -- order     # 第 10 回の実行例（Runner。break・missing・ephemeral も claude を呼ばない。claude は 2 回起動する）
 $ npm run ep11 -- ways      # 第 11 回の実行例（State と指示文の {key}。prefix・template・output も claude を呼ばない。claude は 3 回くらい起動する）
+$ npm run ep12 -- boxes     # 第 12 回の実行例（2 段の箱。reuse・stop・copy も claude を呼ばない。claude は 2 回くらい起動する）
 ```
 
 ## 作り

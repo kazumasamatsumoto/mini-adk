@@ -46,8 +46,10 @@ export {
 export { handleFunctionCallsAsync } from './agents/functions.ts';
 export { convertFunctionPartsToText } from './models/claude_cli_functions.ts';
 export type { HandleFunctionCallsParams } from './agents/functions.ts';
-export { LlmAgent, LlmCallsLimitExceededError } from './agents/llm_agent.ts';
-export type { LlmAgentConfig, RunAsyncParams, RunConfig, RunContext } from './agents/llm_agent.ts';
+export { LlmAgent } from './agents/llm_agent.ts';
+export { LlmCallsLimitExceededError } from './agents/invocation_context.ts';
+export type { LlmAgentConfig, RunAsyncParams } from './agents/llm_agent.ts';
+export type { RunConfig } from './agents/run_config.ts';
 
 // 第 8 回: Event（すべてを出来事の列にして流す。createEvent・EventActions）
 export { createEvent, createNewEventId } from './events/event.ts';
@@ -85,3 +87,9 @@ export { ReadonlyContext } from './agents/readonly_context.ts';
 export { injectSessionState } from './agents/instructions.ts';
 export type { InstructionProvider } from './agents/llm_agent.ts';
 export { appendInstructions } from './models/llm_request.ts';
+
+// 第 12 回: InvocationContext と ToolContext（1 回の実行で 1 つの箱と、道具の呼び出しごとに作る箱）
+export { InvocationContext, requireAgent } from './agents/invocation_context.ts';
+export type { InvocationContextParams } from './agents/invocation_context.ts';
+export { createRunConfig } from './agents/run_config.ts';
+export { CallbackContext, ToolContext } from './tools/tool_context.ts';

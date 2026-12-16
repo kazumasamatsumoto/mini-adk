@@ -5,26 +5,33 @@
 // 第 8 回: 道具に Context（actions を書く所）を渡し、結果を 1 つずつ createEvent で出来事にして（actions は道具が書いたもの）、
 // mergeParallelFunctionResponseEvents（本物の 990〜1022 行）で 1 つにまとめるようにした。
 // 第 11 回: 道具の Context に invocationContext を渡し、toolContext.state から session.state を読み書きできるようにした（本物の 582〜587 行）。
+// 第 12 回: 実行の id とエージェントの名前を、InvocationContext から取るようにした（本物の 752・753 行。toolEventAuthor は 71〜73 行）。
 import type { FunctionCall, FunctionResponse, Part } from '../genai_types.ts';
 import { createEvent, getFunctionCalls } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
 import { mergeEventActions } from '../events/event_actions.ts';
 import type { BaseTool } from '../tools/base_tool.ts';
 import { Context } from './context.ts';
-import type { RunContext } from './llm_agent.ts';
+import { toInvocationContext } from './invocation_context.ts';
+import type { InvocationContext } from './invocation_context.ts';
 
-/** handleFunctionCallsAsync に渡すもの。本物には invocationContext・コールバック・filters などもある */
+/** handleFunctionCallsAsync に渡すもの。本物にはコールバック・filters などもある */
 export interface HandleFunctionCallsParams {
+  /** 第 12 回: 1 回の実行の箱。道具の Context が、これを指す。本物では省けない（第 7 回の呼び方のために、省けるようにした） */
+  invocationContext?: InvocationContext;
   /** 関数呼び出しの入った、モデルの返事の出来事 */
   functionCallEvent: Event;
   /** 名前から道具を引く辞書（LlmRequest の toolsDict） */
   toolsDict: Record<string, BaseTool>;
-  /** 結果の出来事の author（エージェントの名前。本物は toolEventAuthor(invocationContext)） */
-  author: string;
-  /** 結果の出来事の invocationId（本物は invocationContext.invocationId）。省けば空文字 */
+  /** invocationContext を渡さないときの、結果の出来事の author（第 7 回の呼び方） */
+  author?: string;
+  /** invocationContext を渡さないときの、結果の出来事の invocationId。省けば空文字 */
   invocationId?: string;
-  /** 第 11 回: 実行の間に持ち回るもの。道具の Context が、ここから session.state を読み書きする */
-  invocationContext?: Pick<RunContext, 'session'>;
+}
+
+/** 結果の出来事の author は、今のエージェントの名前（本物の 71〜73 行） */
+function toolEventAuthor(invocationContext: InvocationContext): string {
+  return invocationContext.agent?.name ?? '';
 }
 
 /**
@@ -46,19 +53,17 @@ function normalizeResponse(response: unknown): Record<string, unknown> {
  * 道具が見つからない・道具が投げたときも投げずに、エラーの文を結果にする（モデルに失敗を伝え、ループを続けるため）。
  */
 async function executeSingleFunctionCall({
+  invocationContext,
   functionCall,
   toolsDict,
   author,
-  invocationId,
-  invocationContext,
 }: {
+  invocationContext: InvocationContext;
   functionCall: FunctionCall;
   toolsDict: Record<string, BaseTool>;
   author: string;
-  invocationId?: string;
-  invocationContext?: Pick<RunContext, 'session'>;
 }): Promise<Event> {
-  // 道具に渡す文脈。道具は actions に「したこと」を書き、state で状態を読み書きできる
+  // 道具に渡す文脈。呼び出しごとに新しく作る。外側の箱は、写さずにそのまま渡す
   const toolContext = new Context({
     invocationContext,
     functionCallId: functionCall.id ? functionCall.id : undefined,
@@ -80,7 +85,6 @@ async function executeSingleFunctionCall({
       },
       toolContext,
       author,
-      invocationId,
     );
   }
 
@@ -100,7 +104,6 @@ async function executeSingleFunctionCall({
     { id: functionCall.id, name: tool.name, response: functionResponse },
     toolContext,
     author,
-    invocationId,
   );
 }
 
@@ -112,10 +115,9 @@ function buildResponseEvent(
   functionResponse: FunctionResponse,
   toolContext: Context,
   author: string,
-  invocationId?: string,
 ): Event {
   return createEvent({
-    invocationId,
+    invocationId: toolContext.invocationId,
     author,
     content: { role: 'user', parts: [{ functionResponse }] },
     actions: toolContext.actions,
@@ -128,19 +130,25 @@ function buildResponseEvent(
  * 結果の出来事の role は 'user'。モデルから見ると、関数の結果は「こちら側からの発言」になる。
  */
 export async function handleFunctionCallsAsync({
+  invocationContext: givenContext,
   functionCallEvent,
   toolsDict,
   author,
   invocationId,
-  invocationContext,
 }: HandleFunctionCallsParams): Promise<Event | null> {
+  const invocationContext = toInvocationContext(givenContext ?? { invocationId });
   const functionCalls = getFunctionCalls(functionCallEvent);
   if (functionCalls.length === 0) {
     return null;
   }
   const functionResponseEvents = await Promise.all(
     functionCalls.map((functionCall) =>
-      executeSingleFunctionCall({ functionCall, toolsDict, author, invocationId, invocationContext }),
+      executeSingleFunctionCall({
+        invocationContext,
+        functionCall,
+        toolsDict,
+        author: author ?? toolEventAuthor(invocationContext),
+      }),
     ),
   );
   return mergeParallelFunctionResponseEvents(functionResponseEvents);

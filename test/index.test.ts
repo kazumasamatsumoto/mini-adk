@@ -3,18 +3,20 @@ import * as miniAdk from '../src/index.ts';
 
 // 入口（src/index.ts）から出しているものを確かめる。回が進むごとに、ここに名前が増える。
 // 型（Content・Part・LlmRequest・LlmResponse・RunCommand など）は実行時には残らないので、ここには出てこない。
-test('入口から出しているクラスと関数（第 11 回の時点）', () => {
+test('入口から出しているクラスと関数（第 12 回の時点）', () => {
   expect(Object.keys(miniAdk).sort()).toEqual([
     'AF_FUNCTION_CALL_ID_PREFIX',
     'BaseLlm',
     'BaseSessionService',
     'BaseTool',
+    'CallbackContext',
     'ClaudeCliError',
     'ClaudeCliLlm',
     'Context',
     'FunctionTool',
     'InMemoryRunner',
     'InMemorySessionService',
+    'InvocationContext',
     'LlmAgent',
     'LlmCallsLimitExceededError',
     'ReadonlyContext',
@@ -22,6 +24,7 @@ test('入口から出しているクラスと関数（第 11 回の時点）', (
     'ScriptedLlm',
     'SessionNotFoundError',
     'State',
+    'ToolContext',
     'appendInstructions',
     'buildClaudeArgs',
     'buildFunctionCallSchema',
@@ -32,6 +35,7 @@ test('入口から出しているクラスと関数（第 11 回の時点）', (
     'createEvent',
     'createEventActions',
     'createNewEventId',
+    'createRunConfig',
     'createSession',
     'execCommand',
     'generateClientFunctionCallId',
@@ -50,6 +54,7 @@ test('入口から出しているクラスと関数（第 11 回の時点）', (
     'populateClientFunctionCallId',
     'registerTool',
     'registerToolDeclaration',
+    'requireAgent',
     'toJsonSchema',
     'toLlmResponse',
     'toUsageMetadata',

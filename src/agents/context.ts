@@ -1,39 +1,40 @@
-// 第 8 回: 道具に渡す文脈（Context）のうち、「したこと」（actions）を書く所だけ。
-// 本物では adk-js/core/src/agents/context.ts の class Context（62 行〜）。constructor（88〜105 行）と get actions（114〜116 行）。
-// 第 11 回: 状態（state）を足した（本物の 97〜100 行と 110〜112 行）。ReadonlyContext を継ぐのも本物と同じ。
-// 本物の Context は、ファイル（artifact）・記憶・人の確認なども持つ（第 12 回で広げる）。
+// 道具（第 13 回からはコールバックも）に渡す文脈 Context。道具を 1 回呼ぶたびに、新しく 1 つ作る。
+// 本物では adk-js/core/src/agents/context.ts の class Context（62〜268 行）。constructor は 88〜105 行。
+// 第 8 回: actions を書く所。第 11 回: state。第 12 回: 外側の箱を InvocationContext にし、abortSignal を足した。
+// 質問・ユーザー・セッションなどを読む所は、ReadonlyContext から継ぐ。
+//
+// 本物との違い: 本物の Context は、ファイル（saveArtifact など）・認証（requestCredential など）・記憶（searchMemory）・
+// 人の確認（requestConfirmation）の窓口にもなる。mini-adk には、その係がまだ無いので、作っていない。
 import { createEventActions } from '../events/event_actions.ts';
 import type { EventActions } from '../events/event_actions.ts';
-import { createSession } from '../sessions/session.ts';
 import { State } from '../sessions/state.ts';
-import type { RunContext } from './llm_agent.ts';
+import type { Session } from '../sessions/session.ts';
+import { toInvocationContext } from './invocation_context.ts';
+import type { InvocationContext } from './invocation_context.ts';
 import { ReadonlyContext } from './readonly_context.ts';
 
 export class Context extends ReadonlyContext {
   private readonly _state: State;
-  /** この道具の呼び出しで「したこと」。結果の出来事の actions になる */
+  /** この呼び出しで「したこと」。結果の出来事の actions になる */
   readonly eventActions: EventActions;
   /** どの関数呼び出しのための呼び出しか（関数呼び出しの id） */
   readonly functionCallId?: string;
+  /** 外から止める合図。外側の箱のもの */
+  readonly abortSignal?: AbortSignal;
 
-  /**
-   * eventActions を渡さなければ、新しい入れ物を作る（本物の 96 行と同じ）。
-   * invocationContext は、本物では省けない。mini-adk は、第 8 回のように actions だけでも使えるよう、省いたら使い捨てのセッションにする。
-   */
+  /** 本物では invocationContext は省けない。mini-adk は、第 8 回のように actions だけでも使えるようにした */
   constructor(
     options: {
-      invocationContext?: Pick<RunContext, 'session'>;
+      invocationContext?: InvocationContext | { session: Session };
       eventActions?: EventActions;
       functionCallId?: string;
     } = {},
   ) {
-    super(options.invocationContext ?? { session: createSession({ id: '', appName: '' }) });
+    super(toInvocationContext(options.invocationContext));
     this.eventActions = options.eventActions || createEventActions();
-    this._state = new State(
-      this.invocationContext.session.state,
-      this.eventActions.stateDelta,
-    );
+    this._state = new State(this.invocationContext.session.state, this.eventActions.stateDelta);
     this.functionCallId = options.functionCallId;
+    this.abortSignal = this.invocationContext.abortSignal;
   }
 
   /** 今のセッションの状態。書くと、session.state と、この呼び出しの actions.stateDelta の両方に入る */

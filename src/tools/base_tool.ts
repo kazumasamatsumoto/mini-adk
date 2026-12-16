@@ -12,7 +12,7 @@ import type { LlmRequest } from '../models/llm_request.ts';
 
 /**
  * runAsync に渡すもの。args は、モデルが作った引数。
- * toolContext は道具に渡す文脈（agents/context.ts の Context。第 8 回から。今は actions を書く所だけ）。
+ * toolContext は道具に渡す文脈（agents/context.ts の Context。第 8 回から）。
  * 本物では toolContext は省けない。mini-adk は、第 4 回のように args だけでも呼べるよう、省けるようにした。
  */
 export interface RunAsyncToolRequest {
@@ -22,9 +22,10 @@ export interface RunAsyncToolRequest {
 
 /**
  * processLlmRequest に渡すもの。llmRequest は、これからモデルに送る依頼。
- * 本物には toolContext もある（mini-adk は、processLlmRequest には、まだ渡さない）。
+ * toolContext は第 12 回から（agents/llm_agent.ts の runOneStepAsync が渡す）。本物では省けない。
  */
 export interface ToolProcessLlmRequest {
+  toolContext?: Context;
   llmRequest: LlmRequest;
 }
 
