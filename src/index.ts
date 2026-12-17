@@ -93,3 +93,15 @@ export { InvocationContext, requireAgent } from './agents/invocation_context.ts'
 export type { InvocationContextParams } from './agents/invocation_context.ts';
 export { createRunConfig } from './agents/run_config.ts';
 export { CallbackContext, ToolContext } from './tools/tool_context.ts';
+
+// 第 13 回: コールバック（モデルと道具の前後に割り込む。何も返さなければそのまま進み、返せばそれが使われる）
+export type {
+  AfterModelCallback,
+  AfterToolCallback,
+  BeforeModelCallback,
+  BeforeToolCallback,
+  SingleAfterModelCallback,
+  SingleAfterToolCallback,
+  SingleBeforeModelCallback,
+  SingleBeforeToolCallback,
+} from './agents/llm_agent.ts';

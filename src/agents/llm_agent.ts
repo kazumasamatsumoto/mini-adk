@@ -22,6 +22,10 @@
 // 第 12 回: runAsync が InvocationContext を受け取るようにした（本物の BaseAgent.runAsync と同じ。agents/base_agent.ts 328〜371 行）。
 // まず createInvocationContext で自分用に写す（542〜549 行）。道具が endInvocation を true にしたら、ループを止める（llm_agent.ts 1734〜1741 行）。
 // モデルを呼んだ回数も、箱の数え係が数える（3149 行の invocationContext.incrementLlmCallCount()）。
+//
+// 第 13 回: モデルの前後のコールバック（handleBeforeModelCallback・handleAfterModelCallback。本物の 3237〜3279・3331〜3411 行）を足した。
+// 道具の前後のコールバックは、canonicalBeforeToolCallbacks・canonicalAfterToolCallbacks を handleFunctionCallsAsync に渡す（2909〜2915 行）。
+// 本物は、コールバックの前に、プラグインの同じ名前のものを先に呼ぶ。mini-adk には、プラグインが無い。
 import type { Content } from '../genai_types.ts';
 import { handleFunctionCallsAsync } from './functions.ts';
 import { createEvent, getFunctionCalls, isFinalResponse, populateClientFunctionCallId } from '../events/event.ts';
@@ -45,6 +49,44 @@ import type { Session } from '../sessions/session.ts';
 /** 指示文を返す関数（第 11 回）。返した文章の {key} は埋めない。本物では llm_agent.ts の InstructionProvider */
 export type InstructionProvider = (context: ReadonlyContext) => string | Promise<string>;
 
+/**
+ * 第 13 回: モデルを呼ぶ前に動く関数。request は書き換えてよい。
+ * 返事（LlmResponse）を返すと、モデルを呼ばずに、それを返事として使う（本物の 535〜538 行）。
+ */
+export type SingleBeforeModelCallback = (params: {
+  context: Context;
+  request: LlmRequest;
+}) => LlmResponse | undefined | void | Promise<LlmResponse | undefined | void>;
+/** 1 つでも、配列でもよい。配列なら前から順に呼び、はじめに何か返したもので止まる */
+export type BeforeModelCallback = SingleBeforeModelCallback | SingleBeforeModelCallback[];
+
+/** 第 13 回: モデルの返事を受け取った後に動く関数。返事を返すと、もとの返事と差し替わる（本物の 558〜561 行） */
+export type SingleAfterModelCallback = (params: {
+  context: Context;
+  response: LlmResponse;
+}) => LlmResponse | undefined | void | Promise<LlmResponse | undefined | void>;
+export type AfterModelCallback = SingleAfterModelCallback | SingleAfterModelCallback[];
+
+/**
+ * 第 13 回: 道具を動かす前に動く関数。args は書き換えてよい。
+ * オブジェクトを返すと、道具を動かさずに、それを関数の結果として使う（本物の 581〜588 行）。
+ */
+export type SingleBeforeToolCallback = (params: {
+  tool: BaseTool;
+  args: Record<string, unknown>;
+  context: Context;
+}) => Record<string, unknown> | undefined | void | Promise<Record<string, unknown> | undefined | void>;
+export type BeforeToolCallback = SingleBeforeToolCallback | SingleBeforeToolCallback[];
+
+/** 第 13 回: 道具の結果が出た後に動く関数。オブジェクトを返すと、もとの結果と差し替わる（本物の 608〜616 行） */
+export type SingleAfterToolCallback = (params: {
+  tool: BaseTool;
+  args: Record<string, unknown>;
+  context: Context;
+  response: Record<string, unknown>;
+}) => Record<string, unknown> | undefined | void | Promise<Record<string, unknown> | undefined | void>;
+export type AfterToolCallback = SingleAfterToolCallback | SingleAfterToolCallback[];
+
 /** LlmAgent を作るときに渡すもの。本物の LlmAgentConfig のうち、mini-adk で使うもの */
 export interface LlmAgentConfig {
   name: string;
@@ -55,6 +97,11 @@ export interface LlmAgentConfig {
   /** 第 11 回: 最後の答えの文章を、state のこの key に書く */
   outputKey?: string;
   tools?: BaseTool[];
+  /** 第 13 回: モデルの前・後、道具の前・後に割り込む関数 */
+  beforeModelCallback?: BeforeModelCallback;
+  afterModelCallback?: AfterModelCallback;
+  beforeToolCallback?: BeforeToolCallback;
+  afterToolCallback?: AfterToolCallback;
 }
 
 /** 第 11 回までの runAsync の渡し方（Runner を使わずに、エージェントだけを回す）。本物には無い */
@@ -69,6 +116,17 @@ export interface RunAsyncParams {
   abortSignal?: AbortSignal;
 }
 
+/**
+ * after のコールバックが差し替えた返事に、もとの返事にしか無い項目（使用量）を引き継ぐ。差し替えた側にあれば、それを残す。
+ * 本物の inheritUnsetModelFields（444〜458 行）。本物は partial・turnComplete・modelVersion なども引き継ぐ。
+ */
+function inheritUnsetModelFields(original: LlmResponse, replacement: LlmResponse): LlmResponse {
+  if (replacement.usageMetadata === undefined && original.usageMetadata !== undefined) {
+    return { ...replacement, usageMetadata: original.usageMetadata };
+  }
+  return replacement;
+}
+
 export class LlmAgent {
   /** maxLlmCalls の既定（本物の createRunConfig と同じ 500） */
   static readonly DEFAULT_MAX_LLM_CALLS = createRunConfig().maxLlmCalls;
@@ -78,6 +136,10 @@ export class LlmAgent {
   readonly instruction: string | InstructionProvider;
   readonly outputKey?: string;
   readonly tools: BaseTool[];
+  readonly beforeModelCallback?: BeforeModelCallback;
+  readonly afterModelCallback?: AfterModelCallback;
+  readonly beforeToolCallback?: BeforeToolCallback;
+  readonly afterToolCallback?: AfterToolCallback;
 
   constructor(config: LlmAgentConfig) {
     this.name = config.name;
@@ -85,6 +147,37 @@ export class LlmAgent {
     this.instruction = config.instruction ?? '';
     this.outputKey = config.outputKey;
     this.tools = config.tools ?? [];
+    this.beforeModelCallback = config.beforeModelCallback;
+    this.afterModelCallback = config.afterModelCallback;
+    this.beforeToolCallback = config.beforeToolCallback;
+    this.afterToolCallback = config.afterToolCallback;
+  }
+
+  /** 1 つでも配列でも、無くても、配列に直す（本物の 1426〜1434 行） */
+  private static normalizeCallbackArray<T>(callback?: T | T[]): T[] {
+    if (!callback) {
+      return [];
+    }
+    if (Array.isArray(callback)) {
+      return callback;
+    }
+    return [callback];
+  }
+
+  get canonicalBeforeModelCallbacks(): SingleBeforeModelCallback[] {
+    return LlmAgent.normalizeCallbackArray(this.beforeModelCallback);
+  }
+
+  get canonicalAfterModelCallbacks(): SingleAfterModelCallback[] {
+    return LlmAgent.normalizeCallbackArray(this.afterModelCallback);
+  }
+
+  get canonicalBeforeToolCallbacks(): SingleBeforeToolCallback[] {
+    return LlmAgent.normalizeCallbackArray(this.beforeToolCallback);
+  }
+
+  get canonicalAfterToolCallbacks(): SingleAfterToolCallback[] {
+    return LlmAgent.normalizeCallbackArray(this.afterToolCallback);
   }
 
   /** 指示文と、{key} を埋めるかどうか。文字なら埋め、関数なら呼んで、返った文章をそのまま使う（本物の 1349〜1359 行） */
@@ -213,7 +306,7 @@ export class LlmAgent {
     }
 
     const responsesGenerator = async function* (this: LlmAgent) {
-      for await (const llmResponse of this.callLlmAsync(invocationContext, llmRequest)) {
+      for await (const llmResponse of this.callLlmAsync(invocationContext, llmRequest, modelResponseEvent)) {
         for await (const event of this.postprocess(
           invocationContext,
           llmRequest,
@@ -265,22 +358,73 @@ export class LlmAgent {
       invocationContext,
       functionCallEvent: mergedEvent,
       toolsDict: llmRequest.toolsDict ?? {},
+      beforeToolCallbacks: this.canonicalBeforeToolCallbacks,
+      afterToolCallbacks: this.canonicalAfterToolCallbacks,
     });
     if (functionResponseEvent) {
       yield functionResponseEvent;
     }
   }
 
-  /** モデルを 1 回呼ぶ。呼ぶ前に回数を数え、上限を超えたら投げる */
-  protected async *callLlmAsync(invocationContext: InvocationContext, llmRequest: LlmRequest): AsyncGenerator<LlmResponse, void, void> {
+  /** モデルを 1 回呼ぶ。前と後に、コールバックを呼ぶ。回数を数えるのは、前のコールバックが何も返さなかったときだけ */
+  protected async *callLlmAsync(
+    invocationContext: InvocationContext,
+    llmRequest: LlmRequest,
+    modelResponseEvent: Event,
+  ): AsyncGenerator<LlmResponse, void, void> {
+    const beforeModelResponse = await this.handleBeforeModelCallback(invocationContext, llmRequest, modelResponseEvent);
+    if (invocationContext.abortSignal?.aborted) {
+      return;
+    }
+    if (beforeModelResponse) {
+      yield beforeModelResponse;
+      return;
+    }
+
     invocationContext.incrementLlmCallCount();
 
     for await (const llmResponse of this.model.generateContentAsync(llmRequest, false, invocationContext.abortSignal)) {
       if (invocationContext.abortSignal?.aborted) {
         return;
       }
-      yield llmResponse;
+      const alteredLlmResponse = await this.handleAfterModelCallback(invocationContext, llmResponse, modelResponseEvent);
+      if (invocationContext.abortSignal?.aborted) {
+        return;
+      }
+      yield alteredLlmResponse ?? llmResponse;
     }
+  }
+
+  /** モデルの前。前から順に呼び、はじめに返ってきた返事を返す。誰も返さなければ undefined */
+  private async handleBeforeModelCallback(
+    invocationContext: InvocationContext,
+    llmRequest: LlmRequest,
+    modelResponseEvent: Event,
+  ): Promise<LlmResponse | undefined> {
+    const callbackContext = new Context({ invocationContext, eventActions: modelResponseEvent.actions });
+    for (const callback of this.canonicalBeforeModelCallbacks) {
+      const callbackResponse = await callback({ context: callbackContext, request: llmRequest });
+      if (callbackResponse) {
+        return callbackResponse;
+      }
+    }
+    return undefined;
+  }
+
+  /** モデルの後。差し替えの返事があれば、もとの返事の使用量を引き継いで返す。本物は引数を 1 つのオブジェクトで受け取る */
+  private async handleAfterModelCallback(
+    invocationContext: InvocationContext,
+    llmResponse: LlmResponse,
+    modelResponseEvent: Event,
+  ): Promise<LlmResponse | undefined> {
+    const callbackContext = new Context({ invocationContext, eventActions: modelResponseEvent.actions });
+    for (const callback of this.canonicalAfterModelCallbacks) {
+      const callbackResponse = await callback({ context: callbackContext, response: llmResponse });
+      if (callbackResponse) {
+        return inheritUnsetModelFields(llmResponse, callbackResponse);
+      }
+    }
+    return undefined;
   }
 
   /** 包んだ流れが Error を投げたら、errorCode・errorMessage の出来事にする（本物の 3413〜3484 行。プラグインは無し） */

@@ -6,6 +6,8 @@
 // mergeParallelFunctionResponseEvents（本物の 990〜1022 行）で 1 つにまとめるようにした。
 // 第 11 回: 道具の Context に invocationContext を渡し、toolContext.state から session.state を読み書きできるようにした（本物の 582〜587 行）。
 // 第 12 回: 実行の id とエージェントの名前を、InvocationContext から取るようにした（本物の 752・753 行。toolEventAuthor は 71〜73 行）。
+// 第 13 回: 道具の前後のコールバックを呼ぶようにした（前は本物の 623〜637 行、後は 700〜718 行）。
+// コールバックは投げることがあるので、待ち方を Promise.allSettled にした（本物の 917〜946 行。始めた呼び出しが全部終わるのを待ってから投げる）。
 import type { FunctionCall, FunctionResponse, Part } from '../genai_types.ts';
 import { createEvent, getFunctionCalls } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
@@ -14,8 +16,9 @@ import type { BaseTool } from '../tools/base_tool.ts';
 import { Context } from './context.ts';
 import { toInvocationContext } from './invocation_context.ts';
 import type { InvocationContext } from './invocation_context.ts';
+import type { SingleAfterToolCallback, SingleBeforeToolCallback } from './llm_agent.ts';
 
-/** handleFunctionCallsAsync に渡すもの。本物にはコールバック・filters などもある */
+/** handleFunctionCallsAsync に渡すもの。本物には filters などもある */
 export interface HandleFunctionCallsParams {
   /** 第 12 回: 1 回の実行の箱。道具の Context が、これを指す。本物では省けない（第 7 回の呼び方のために、省けるようにした） */
   invocationContext?: InvocationContext;
@@ -23,6 +26,9 @@ export interface HandleFunctionCallsParams {
   functionCallEvent: Event;
   /** 名前から道具を引く辞書（LlmRequest の toolsDict） */
   toolsDict: Record<string, BaseTool>;
+  /** 第 13 回: 道具の前と後のコールバック。本物では省けない（前の回の呼び方のために、省けるようにした） */
+  beforeToolCallbacks?: SingleBeforeToolCallback[];
+  afterToolCallbacks?: SingleAfterToolCallback[];
   /** invocationContext を渡さないときの、結果の出来事の author（第 7 回の呼び方） */
   author?: string;
   /** invocationContext を渡さないときの、結果の出来事の invocationId。省けば空文字 */
@@ -35,11 +41,14 @@ function toolEventAuthor(invocationContext: InvocationContext): string {
 }
 
 /**
- * 道具の戻り値を、関数の結果の response（オブジェクト）に直す。
- * 本物の normalizeCallbackResponse（functions.ts 424〜437 行）と、650〜658 行の「null なら { result: null }」をまとめたもの。
+ * コールバックや道具の戻り値を、関数の結果の response（オブジェクト）に直す。null と undefined は「返していない」。
+ * 本物の normalizeCallbackResponse（functions.ts 424〜437 行）。
  */
-function normalizeResponse(response: unknown): Record<string, unknown> {
-  if (typeof response !== 'object' || response === null) {
+function normalizeCallbackResponse(response: unknown): Record<string, unknown> | undefined {
+  if (response == null) {
+    return undefined;
+  }
+  if (typeof response !== 'object') {
     return { result: response };
   }
   if (Array.isArray(response)) {
@@ -56,11 +65,15 @@ async function executeSingleFunctionCall({
   invocationContext,
   functionCall,
   toolsDict,
+  beforeToolCallbacks,
+  afterToolCallbacks,
   author,
 }: {
   invocationContext: InvocationContext;
   functionCall: FunctionCall;
   toolsDict: Record<string, BaseTool>;
+  beforeToolCallbacks: SingleBeforeToolCallback[];
+  afterToolCallbacks: SingleAfterToolCallback[];
   author: string;
 }): Promise<Event> {
   // 道具に渡す文脈。呼び出しごとに新しく作る。外側の箱は、写さずにそのまま渡す
@@ -91,13 +104,35 @@ async function executeSingleFunctionCall({
   // 道具には、モデルの引数の写しを渡す（本物も structuredClone）
   const functionArgs = functionCall.args ? structuredClone(functionCall.args) : {};
 
-  let functionResponse: Record<string, unknown>;
-  try {
-    const rawFunctionResponse = await tool.runAsync({ args: functionArgs, toolContext });
-    functionResponse = normalizeResponse(rawFunctionResponse);
-  } catch (e: unknown) {
-    // 本物も、プラグインが直さなければ { error: e.message }（674〜681 行）
-    functionResponse = e instanceof Error ? { error: e.message } : { error: e };
+  // 道具の前。はじめに何か返したもので止まる。args は道具と同じものなので、書き換えると道具に届く
+  let functionResponse: Record<string, unknown> | undefined;
+  for (const callback of beforeToolCallbacks) {
+    functionResponse = normalizeCallbackResponse(await callback({ tool, args: functionArgs, context: toolContext }));
+    if (functionResponse != null) {
+      break;
+    }
+  }
+
+  // 前のコールバックが何も返さなかったときだけ、道具を動かす
+  if (functionResponse == null) {
+    try {
+      const rawFunctionResponse = await tool.runAsync({ args: functionArgs, toolContext });
+      functionResponse = normalizeCallbackResponse(rawFunctionResponse) ?? { result: rawFunctionResponse };
+    } catch (e: unknown) {
+      // 本物も、プラグインが直さなければ { error: e.message }（674〜681 行）
+      functionResponse = e instanceof Error ? { error: e.message } : { error: e };
+    }
+  }
+
+  // 道具の後。前のコールバックが結果を返したときも、道具が投げたときも呼ぶ
+  for (const callback of afterToolCallbacks) {
+    const alteredFunctionResponse = normalizeCallbackResponse(
+      await callback({ tool, args: functionArgs, context: toolContext, response: functionResponse }),
+    );
+    if (alteredFunctionResponse != null) {
+      functionResponse = alteredFunctionResponse;
+      break;
+    }
   }
 
   return buildResponseEvent(
@@ -126,13 +161,15 @@ function buildResponseEvent(
 
 /**
  * 出来事の中の関数呼び出しを全部動かし、結果を 1 つの出来事にまとめて返す。関数呼び出しが無ければ null。
- * 道具は同時に動かし（Promise.all）、結果は呼び出しの順に並べる（本物は Promise.allSettled と mergeParallelFunctionResponseEvents）。
+ * 道具は同時に動かし（Promise.allSettled）、結果は呼び出しの順に並べる。コールバックが投げたら、全部終わるのを待ってから投げる。
  * 結果の出来事の role は 'user'。モデルから見ると、関数の結果は「こちら側からの発言」になる。
  */
 export async function handleFunctionCallsAsync({
   invocationContext: givenContext,
   functionCallEvent,
   toolsDict,
+  beforeToolCallbacks = [],
+  afterToolCallbacks = [],
   author,
   invocationId,
 }: HandleFunctionCallsParams): Promise<Event | null> {
@@ -141,16 +178,25 @@ export async function handleFunctionCallsAsync({
   if (functionCalls.length === 0) {
     return null;
   }
-  const functionResponseEvents = await Promise.all(
+  const settledResults = await Promise.allSettled(
     functionCalls.map((functionCall) =>
       executeSingleFunctionCall({
         invocationContext,
         functionCall,
         toolsDict,
+        beforeToolCallbacks,
+        afterToolCallbacks,
         author: author ?? toolEventAuthor(invocationContext),
       }),
     ),
   );
+  const functionResponseEvents: Event[] = [];
+  for (const result of settledResults) {
+    if (result.status === 'rejected') {
+      throw result.reason;
+    }
+    functionResponseEvents.push(result.value);
+  }
   return mergeParallelFunctionResponseEvents(functionResponseEvents);
 }
 

@@ -34,6 +34,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep10` | 第 10 回 Runner | `Runner`（`runAsync` → `resolveSession` でセッションを取り出す → `appendNewMessageToSession` で質問を足す → `agent.runAsync` → `processAndAppendEvent` で出来事を足してから `yield`）・`runEphemeral`・`autoCreateSession`・`InMemoryRunner`・`SessionNotFoundError` |
 | `ep11` | 第 11 回 State | `State`（`set` が `session.state` と `stateDelta` の両方に書く）・`Context.state` と `ReadonlyContext`・`appendEvent` の `temp:` の扱い（`trimTempDeltaState`）・`app:` と `user:` の状態（`mergeStates`）・指示文の `{key}` を埋める `injectSessionState`・`appendInstructions`・指示文を返す関数 `InstructionProvider`・`outputKey`・`Runner.runAsync` の `stateDelta` |
 | `ep12` | 第 12 回 InvocationContext と ToolContext | `InvocationContext`（1 回の実行で 1 つの箱。`userContent`・`session`・`agent`・`runConfig`・`abortSignal`・`endInvocation`・`incrementLlmCallCount`・`clone`）・`requireAgent`・`createRunConfig`・`ReadonlyContext` と `Context` の読む口（`userContent`・`invocationId`・`userId`・`sessionId`・`agentName`・`session`・`abortSignal`）・別名の `ToolContext` と `CallbackContext`・`LlmAgent.runAsync(invocationContext)` と `createInvocationContext`（自分用の写し）・`processLlmRequest` の `toolContext` |
+| `ep13` | 第 13 回 コールバック | `LlmAgent` の `beforeModelCallback`・`afterModelCallback`・`beforeToolCallback`・`afterToolCallback`（1 つでも配列でも）と `canonicalBeforeModelCallbacks` など・`handleBeforeModelCallback`・`handleAfterModelCallback`・`inheritUnsetModelFields`・`handleFunctionCallsAsync` の `beforeToolCallbacks` と `afterToolCallbacks`・`normalizeCallbackResponse`・`Promise.allSettled` で待つ |
 
 続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
 
@@ -498,6 +499,47 @@ mini-adk にはまだ `Runner` が無いので（第 10 回）、実行例 `exam
 
 作らなかったもの: コールバック（第 13 回。`CallbackContext` は名前だけ）、サブエージェントに箱を渡すこと（第 14 回）、枝（`branch`）。
 
+### 第 13 回 コールバック（`ep13`）
+
+モデルと道具の前後に、自分の関数で割り込めるようにしました。決まりは 1 つで、**何も返さなければそのまま進み、返せばそれが使われます**。
+
+| コールバック | 受け取るもの | 返すと |
+|---|---|---|
+| `beforeModelCallback` | `context`・`request`（書き換えてよい） | モデルを呼ばず、それを返事にする。呼んだ回数にも数えない。`afterModelCallback` は呼ばれない |
+| `afterModelCallback` | `context`・`response` | もとの返事と差し替わる（使用量は、もとの返事から引き継ぐ） |
+| `beforeToolCallback` | `tool`・`args`（書き換えてよい）・`context` | 道具を動かさず、それを関数の結果にする。`afterToolCallback` は**呼ばれる** |
+| `afterToolCallback` | `tool`・`args`・`context`・`response` | もとの結果と差し替わる。道具が投げたときも、`{ error }` を受け取って呼ばれる |
+
+「前が返したとき、後は呼ばれるか」がモデルと道具で違うのは、後を呼ぶ行の場所が違うためです。モデルの後は、モデルの返事を受け取る `for await` の中にあり
+（`core/src/agents/llm_agent.ts` 3214〜3226 行）、前が返すと、その手前の `return`（3135〜3138 行）で終わります。
+道具の後は、道具を動かす `if` の外にあります（`core/src/agents/functions.ts` 640〜684 行が道具、702〜712 行が後）。
+
+どれも配列で渡せます。前から順に呼び、はじめに何か返したもので止まります（`npm run ep13 -- list`）。
+
+コールバックが投げたときは、道具が投げたときと違い、関数の結果（`{ error }`）にはなりません。`runAndHandleError` が `errorCode` の出来事にして、ループが止まります
+（`npm run ep13 -- throw`。本物では `functions.ts` 944〜946 行 → `llm_agent.ts` 2917・2928〜2930 行 → `runAndHandleError`）。
+
+前のコールバックで断っても、質問そのものは、もうセッションにしまってあります（`Runner` がエージェントを回す前に足すため）。次の質問のとき、依頼の `contents` に入ります
+（`npm run ep13 -- history`）。モデルに見せたくないものは、断るだけでなく、毎回の `request` からも消します。`request.contents` は写しなので、書き換えてもセッションは変わりません。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/agents/llm_agent.ts` の型 8 つ（`SingleBeforeModelCallback` など） | コールバックの形 | `core/src/agents/llm_agent.ts` 527〜625 行 |
+| 同じファイルの `normalizeCallbackArray`・`canonicalBeforeModelCallbacks` など | 1 つでも配列でも、配列に直す | 1426〜1473 行 |
+| 同じファイルの `callLlmAsync`・`handleBeforeModelCallback`・`handleAfterModelCallback`・`inheritUnsetModelFields` | モデルの前と後 | 3119〜3279・3331〜3411・444〜458 行 |
+| `src/agents/functions.ts` の `executeSingleFunctionCall`・`normalizeCallbackResponse` | 道具の前と後 | `core/src/agents/functions.ts` 572〜764・424〜437 行 |
+| 同じファイルの `handleFunctionCallsAsync` | コールバックを渡す。`Promise.allSettled` で全部を待ってから投げる | 347〜377・882〜984 行 |
+| `examples/ep13.ts` | 実行例（`npm run ep13 -- order`・`before`・`rewrite`・`list`・`throw`・`history`・`claude`。`claude` だけが claude を 2 回くらい起動する） | — |
+| `test/ep13_callbacks.test.ts` | 上の動きのテスト 25 個（`claude` は呼ばない） | — |
+
+本物との違い:
+
+- 本物は、エージェントのコールバックの前に、プラグインの同じ名前のものを先に呼びます（`pluginManager.runBeforeModelCallback` など）。プラグインが返せば、エージェントのものは呼ばれません。mini-adk にはプラグインがありません。
+- 使用量のほかの項目（`partial`・`turnComplete`・`modelVersion` など）の引き継ぎ、検索の出どころ（`groundingMetadata`）を足す所はありません。
+- コールバックの型の戻り値に `void` を足しました（何も返さない関数を、そのまま渡せるように）。
+
+作らなかったもの: エージェントの前後（`beforeAgentCallback`・`afterAgentCallback`。`core/src/agents/base_agent.ts`）、プラグインと `onModelErrorCallback`・`onToolErrorCallback`。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -517,6 +559,7 @@ $ npm run ep09 -- copy      # 第 9 回の実行例（getSession の写しと ap
 $ npm run ep10 -- order     # 第 10 回の実行例（Runner。break・missing・ephemeral も claude を呼ばない。claude は 2 回起動する）
 $ npm run ep11 -- ways      # 第 11 回の実行例（State と指示文の {key}。prefix・template・output も claude を呼ばない。claude は 3 回くらい起動する）
 $ npm run ep12 -- boxes     # 第 12 回の実行例（2 段の箱。reuse・stop・copy も claude を呼ばない。claude は 2 回くらい起動する）
+$ npm run ep13 -- order     # 第 13 回の実行例（コールバック。before・rewrite・list・throw・history も claude を呼ばない。claude は 2 回くらい起動する）
 ```
 
 ## 作り
