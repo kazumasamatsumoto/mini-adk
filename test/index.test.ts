@@ -3,9 +3,12 @@ import * as miniAdk from '../src/index.ts';
 
 // 入口（src/index.ts）から出しているものを確かめる。回が進むごとに、ここに名前が増える。
 // 型（Content・Part・LlmRequest・LlmResponse・RunCommand など）は実行時には残らないので、ここには出てこない。
-test('入口から出しているクラスと関数（第 12 回の時点）', () => {
+test('入口から出しているクラスと関数（第 14 回の時点）', () => {
   expect(Object.keys(miniAdk).sort()).toEqual([
     'AF_FUNCTION_CALL_ID_PREFIX',
+    'AGENT_TRANSFER_LLM_REQUEST_PROCESSOR',
+    'AgentTransferLlmRequestProcessor',
+    'BaseAgent',
     'BaseLlm',
     'BaseSessionService',
     'BaseTool',
@@ -29,6 +32,7 @@ test('入口から出しているクラスと関数（第 12 回の時点）', (
     'buildClaudeArgs',
     'buildFunctionCallSchema',
     'buildFunctionSystemInstruction',
+    'buildTransferTool',
     'collectFunctionDeclarations',
     'contentsToPrompt',
     'convertFunctionPartsToText',
@@ -37,15 +41,20 @@ test('入口から出しているクラスと関数（第 12 回の時点）', (
     'createNewEventId',
     'createRunConfig',
     'createSession',
+    'determineAgentForResumption',
     'execCommand',
     'generateClientFunctionCallId',
     'getContents',
     'getFunctionCalls',
     'getFunctionResponses',
+    'getTransferTargets',
     'handleFunctionCallsAsync',
+    'hasTransferTargets',
     'injectSessionState',
     'isDefaultEventActions',
     'isFinalResponse',
+    'isLlmAgent',
+    'isRoutableLlmAgent',
     'mergeEventActions',
     'mergeParallelFunctionResponseEvents',
     'mergeStates',
@@ -60,6 +69,7 @@ test('入口から出しているクラスと関数（第 12 回の時点）', (
     'toUsageMetadata',
     'trimTempDeltaState',
     'upsertSessionEvent',
+    'validateAgentName',
     'zodObjectToSchema',
   ]);
 });

@@ -26,7 +26,15 @@
 // 第 13 回: モデルの前後のコールバック（handleBeforeModelCallback・handleAfterModelCallback。本物の 3237〜3279・3331〜3411 行）を足した。
 // 道具の前後のコールバックは、canonicalBeforeToolCallbacks・canonicalAfterToolCallbacks を handleFunctionCallsAsync に渡す（2909〜2915 行）。
 // 本物は、コールバックの前に、プラグインの同じ名前のものを先に呼ぶ。mini-adk には、プラグインが無い。
+//
+// 第 14 回: BaseAgent を継ぐようにした（runAsync と createInvocationContext は BaseAgent に移した）。subAgents を渡せる。
+// 一歩ごとに、移せる相手がいれば、依頼に transfer_to_agent の道具と相手の一覧を足す（AGENT_TRANSFER_LLM_REQUEST_PROCESSOR）。
+// 関数の結果の出来事に actions.transferToAgent があれば、その名前のエージェントを探し（getAgentByName。本物の 3101〜3117 行）、
+// 同じ箱で runAsync を回して、その出来事をそのまま流す（handleFunctionCallsPostprocess。本物の 2991〜3004 行）。
+// 移したら、自分のループは止める（runAsyncImpl の stepTransferred。本物の 1714〜1723・1743〜1748 行）。
 import type { Content } from '../genai_types.ts';
+import { BaseAgent } from './base_agent.ts';
+import type { BaseAgentConfig } from './base_agent.ts';
 import { handleFunctionCallsAsync } from './functions.ts';
 import { createEvent, getFunctionCalls, isFinalResponse, populateClientFunctionCallId } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
@@ -36,7 +44,8 @@ import type { LlmRequest } from '../models/llm_request.ts';
 import type { LlmResponse } from '../models/llm_response.ts';
 import type { BaseTool } from '../tools/base_tool.ts';
 import { Context } from './context.ts';
-import { InvocationContext, newInvocationContextId } from './invocation_context.ts';
+import { InvocationContext, newInvocationContextId, requireAgent } from './invocation_context.ts';
+import { AGENT_TRANSFER_LLM_REQUEST_PROCESSOR, getTransferTargets } from './processors/agent_transfer_llm_request_processor.ts';
 import { getContents } from './processors/content_processor_utils.ts';
 import { processAgentInstruction } from './processors/instructions_llm_request_processor.ts';
 import type { ReadonlyContext } from './readonly_context.ts';
@@ -87,9 +96,8 @@ export type SingleAfterToolCallback = (params: {
 }) => Record<string, unknown> | undefined | void | Promise<Record<string, unknown> | undefined | void>;
 export type AfterToolCallback = SingleAfterToolCallback | SingleAfterToolCallback[];
 
-/** LlmAgent を作るときに渡すもの。本物の LlmAgentConfig のうち、mini-adk で使うもの */
-export interface LlmAgentConfig {
-  name: string;
+/** LlmAgent を作るときに渡すもの。本物の LlmAgentConfig のうち、mini-adk で使うもの（name・description・subAgents は BaseAgentConfig から） */
+export interface LlmAgentConfig extends BaseAgentConfig {
   /** 本物は名前の文字列も受け取る（登録簿から探す）。mini-adk は BaseLlm だけ */
   model: BaseLlm;
   /** 指示文。文字で渡すと、{key} を session.state の値で埋めてからモデルに渡す（第 11 回）。関数でもよい */
@@ -102,6 +110,10 @@ export interface LlmAgentConfig {
   afterModelCallback?: AfterModelCallback;
   beforeToolCallback?: BeforeToolCallback;
   afterToolCallback?: AfterToolCallback;
+  /** 第 14 回: true なら、モデルが親へ移すことを許さない（次の質問も、このエージェントには来なくなる。本物の 683〜691 行） */
+  disallowTransferToParent?: boolean;
+  /** 第 14 回: true なら、モデルが兄弟へ移すことを許さない */
+  disallowTransferToPeers?: boolean;
 }
 
 /** 第 11 回までの runAsync の渡し方（Runner を使わずに、エージェントだけを回す）。本物には無い */
@@ -127,11 +139,24 @@ function inheritUnsetModelFields(original: LlmResponse, replacement: LlmResponse
   return replacement;
 }
 
-export class LlmAgent {
+/** LlmAgent に付ける印（本物の 1037〜1051 行。instanceof でなく印で見分ける） */
+const LLM_AGENT_SIGNATURE_SYMBOL = Symbol.for('google.adk.llmAgent');
+
+/** LlmAgent か */
+export function isLlmAgent(obj: unknown): obj is LlmAgent {
+  return (
+    typeof obj === 'object' &&
+    obj !== null &&
+    LLM_AGENT_SIGNATURE_SYMBOL in obj &&
+    (obj as Record<symbol, unknown>)[LLM_AGENT_SIGNATURE_SYMBOL] === true
+  );
+}
+
+export class LlmAgent extends BaseAgent {
   /** maxLlmCalls の既定（本物の createRunConfig と同じ 500） */
   static readonly DEFAULT_MAX_LLM_CALLS = createRunConfig().maxLlmCalls;
 
-  readonly name: string;
+  readonly [LLM_AGENT_SIGNATURE_SYMBOL] = true;
   readonly model: BaseLlm;
   readonly instruction: string | InstructionProvider;
   readonly outputKey?: string;
@@ -140,9 +165,11 @@ export class LlmAgent {
   readonly afterModelCallback?: AfterModelCallback;
   readonly beforeToolCallback?: BeforeToolCallback;
   readonly afterToolCallback?: AfterToolCallback;
+  readonly disallowTransferToParent: boolean;
+  readonly disallowTransferToPeers: boolean;
 
   constructor(config: LlmAgentConfig) {
-    this.name = config.name;
+    super(config);
     this.model = config.model;
     this.instruction = config.instruction ?? '';
     this.outputKey = config.outputKey;
@@ -151,6 +178,8 @@ export class LlmAgent {
     this.afterModelCallback = config.afterModelCallback;
     this.beforeToolCallback = config.beforeToolCallback;
     this.afterToolCallback = config.afterToolCallback;
+    this.disallowTransferToParent = config.disallowTransferToParent ?? false;
+    this.disallowTransferToPeers = config.disallowTransferToPeers ?? false;
   }
 
   /** 1 つでも配列でも、無くても、配列に直す（本物の 1426〜1434 行） */
@@ -191,26 +220,13 @@ export class LlmAgent {
     };
   }
 
-  /** 入口。呼ぶ側の箱を受け取り、自分用に写してから回す（本物では BaseAgent の runAsync） */
-  async *runAsync(parentContext: InvocationContext | RunAsyncParams): AsyncGenerator<Event, void, void> {
+  /** 入口。箱が来たら BaseAgent の runAsync へ。第 11 回までの渡し方なら、箱を作ってから回す */
+  override async *runAsync(parentContext: InvocationContext | RunAsyncParams): AsyncGenerator<Event, void, void> {
     if (!(parentContext instanceof InvocationContext)) {
       yield* this.runWithoutRunner(parentContext);
       return;
     }
-    const context = this.createInvocationContext(parentContext);
-
-    if (context.endInvocation || parentContext.abortSignal?.aborted) {
-      return;
-    }
-    yield* this.runAsyncImpl(context);
-  }
-
-  /** 自分用の箱を作る。呼ぶ側の箱の中身を全部写し、agent だけを自分にする（本物では BaseAgent の 542〜549 行） */
-  protected createInvocationContext(parentContext: InvocationContext): InvocationContext {
-    return new InvocationContext({
-      ...parentContext,
-      agent: this,
-    });
+    yield* super.runAsync(parentContext);
   }
 
   /**
@@ -239,18 +255,23 @@ export class LlmAgent {
   }
 
   /** ループ。一歩（モデルを 1 回呼ぶ）ずつ進み、最後の出来事が「最後の答え」なら止まる */
-  protected async *runAsyncImpl(context: InvocationContext): AsyncGenerator<Event, void, void> {
+  protected override async *runAsyncImpl(context: InvocationContext): AsyncGenerator<Event, void, void> {
     while (true) {
       if (context.abortSignal?.aborted) {
         return;
       }
 
       let lastEvent: Event | undefined = undefined;
+      let stepTransferred = false;
       for await (const event of this.runOneStepAsync(context)) {
         if (context.abortSignal?.aborted) {
           return;
         }
         lastEvent = event;
+        // 自分の出来事に transferToAgent があれば、この一歩で移した（本物は枝も見る。isOwnBranchEvent）
+        if (event.author === this.name && event.actions.transferToAgent) {
+          stepTransferred = true;
+        }
         this.maybeSaveOutputToState(event);
         yield event;
       }
@@ -259,7 +280,8 @@ export class LlmAgent {
         break;
       }
 
-      if (isFinalResponse(lastEvent)) {
+      // 移したなら、相手がもう答えている。自分はモデルを呼び直さない
+      if (stepTransferred || isFinalResponse(lastEvent)) {
         break;
       }
     }
@@ -282,7 +304,8 @@ export class LlmAgent {
     // 一歩ごとに、依頼を新しく作る（本物も 2497〜2501 行で毎回作る）
     // contents は、セッションの出来事の列から組み直す（本物の CONTENT_REQUEST_PROCESSOR）
     const llmRequest: LlmRequest = {
-      contents: getContents(invocationContext.session.events),
+      // 第 14 回: 自分の名前を渡す。ほかのエージェントの発言は「For context:」の user の発言に直る
+      contents: getContents(invocationContext.session.events, this.name),
       toolsDict: Object.create(null) as Record<string, BaseTool>,
       config: {},
     };
@@ -290,6 +313,10 @@ export class LlmAgent {
     if (this.instruction) {
       const instructionWithState = await processAgentInstruction(this, invocationContext);
       appendInstructions(llmRequest, [instructionWithState]);
+    }
+    // 第 14 回: 移せる相手がいれば、指示文と transfer_to_agent の道具を足す（本物では係の列の最後。llm_agent.ts 1237 行）
+    for await (const event of AGENT_TRANSFER_LLM_REQUEST_PROCESSOR.runAsync(invocationContext, llmRequest)) {
+      yield event;
     }
     // もとになる出来事。id・author・actions は、ここで決まる
     const modelResponseEvent = createEvent({
@@ -354,16 +381,66 @@ export class LlmAgent {
       return;
     }
 
-    const functionResponseEvent = await handleFunctionCallsAsync({
+    for await (const event of this.handleFunctionCallsPostprocess({
       invocationContext,
       functionCallEvent: mergedEvent,
+      llmRequest,
+    })) {
+      yield event;
+    }
+  }
+
+  /** 道具を動かし、結果の出来事を返す。結果に transferToAgent があれば、その相手を同じ箱で回し、出来事をそのまま流す */
+  private async *handleFunctionCallsPostprocess({
+    invocationContext,
+    functionCallEvent,
+    llmRequest,
+  }: {
+    invocationContext: InvocationContext;
+    functionCallEvent: Event;
+    llmRequest: LlmRequest;
+  }): AsyncGenerator<Event, void, void> {
+    const functionResponseEvent = await handleFunctionCallsAsync({
+      invocationContext,
+      functionCallEvent,
       toolsDict: llmRequest.toolsDict ?? {},
       beforeToolCallbacks: this.canonicalBeforeToolCallbacks,
       afterToolCallbacks: this.canonicalAfterToolCallbacks,
     });
-    if (functionResponseEvent) {
-      yield functionResponseEvent;
+    if (!functionResponseEvent || invocationContext.abortSignal?.aborted) {
+      return;
     }
+
+    yield functionResponseEvent;
+
+    // 道具が移す相手を書いていたら、その相手を回す
+    const nextAgentName = functionResponseEvent.actions.transferToAgent;
+    if (nextAgentName) {
+      const nextAgent = this.getAgentByName(invocationContext, nextAgentName);
+      for await (const event of nextAgent.runAsync(invocationContext)) {
+        if (invocationContext.abortSignal?.aborted) {
+          return;
+        }
+
+        yield event;
+      }
+    }
+  }
+
+  /** 名前からエージェントを探す。まず移せる相手から、無ければ木の根から深さ優先で。どこにも無ければ投げる */
+  private getAgentByName(invocationContext: InvocationContext, agentName: string): BaseAgent {
+    for (const target of getTransferTargets(this)) {
+      if (target.name === agentName) {
+        return target;
+      }
+    }
+
+    const rootAgent = requireAgent(invocationContext).rootAgent;
+    const agentToRun = rootAgent.findAgent(agentName);
+    if (!agentToRun) {
+      throw new Error(`Agent ${agentName} not found in the agent tree.`);
+    }
+    return agentToRun;
   }
 
   /** モデルを 1 回呼ぶ。前と後に、コールバックを呼ぶ。回数を数えるのは、前のコールバックが何も返さなかったときだけ */

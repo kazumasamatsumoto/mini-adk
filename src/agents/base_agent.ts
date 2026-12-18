@@ -1,0 +1,135 @@
+// 第 14 回: エージェントの土台 BaseAgent。名前・説明・親・子（subAgents）を持ち、エージェントの木を作る。
+// 本物では adk-js/core/src/agents/base_agent.ts の abstract class BaseAgent（99〜718 行）:
+//   constructor（185〜202 行）→ setParentAgentForSubAgents（703〜717 行）で、子の parentAgent に自分を入れる。
+//   rootAgent（133〜135 行 → getRootAgent 761〜767 行）・findAgent と findSubAgent（501〜524 行）・validateAgentName（727〜743 行）。
+//   runAsync（328〜371 行）→ createInvocationContext（542〜549 行）→ runAsyncImpl（480〜482 行。中身は継いだクラスが書く）。
+//
+// 第 12 回・第 13 回で LlmAgent に書いていた runAsync と createInvocationContext は、本物と同じく、ここに移した。
+//
+// 本物との違い: 本物の BaseAgent は、ワークフローの部品（BaseNode）を継ぎ、エージェントの前後のコールバック
+// （beforeAgentCallback・afterAgentCallback）・声の会話（runLive）・写し（clone）・再開のための状態（loadAgentState など）・
+// 実行の記録（recordAgentInvocation）も持つ。mini-adk は、木と、回す入口だけ。
+import type { Event } from '../events/event.ts';
+import { InvocationContext } from './invocation_context.ts';
+
+/** BaseAgent を作るときに渡すもの（本物の 58〜65 行のうち、コールバックを除いたもの） */
+export interface BaseAgentConfig {
+  name: string;
+  /** 何の係か。ほかのエージェントが、移す相手を選ぶときに読む */
+  description?: string;
+  /** ふつうは渡さない。親の constructor が入れる */
+  parentAgent?: BaseAgent;
+  subAgents?: BaseAgent[];
+}
+
+export abstract class BaseAgent {
+  readonly name: string;
+  /** 何の係か。省けば空の文字列（本物は BaseNode が '' にする） */
+  readonly description: string;
+  /** 親。親の constructor が入れる。根（いちばん上）では undefined */
+  parentAgent?: BaseAgent;
+  readonly subAgents: BaseAgent[];
+
+  constructor(config: BaseAgentConfig) {
+    this.name = validateAgentName(config.name);
+    this.description = config.description ?? '';
+    this.parentAgent = config.parentAgent;
+    this.subAgents = config.subAgents || [];
+
+    this.setParentAgentForSubAgents();
+  }
+
+  /** 木のいちばん上のエージェント */
+  get rootAgent(): BaseAgent {
+    return getRootAgent(this);
+  }
+
+  /** 入口。呼ぶ側の箱を受け取り、自分用に写してから回す */
+  async *runAsync(parentContext: InvocationContext): AsyncGenerator<Event, void, void> {
+    const context = this.createInvocationContext(parentContext);
+
+    if (context.endInvocation || parentContext.abortSignal?.aborted) {
+      return;
+    }
+
+    for await (const event of this.runAsyncImpl(context)) {
+      yield event;
+    }
+  }
+
+  /** 中身。継いだクラスが書く（LlmAgent なら、モデルを呼ぶループ） */
+  protected abstract runAsyncImpl(context: InvocationContext): AsyncGenerator<Event, void, void>;
+
+  /** 自分と子孫から、名前で探す。自分なら自分を返す */
+  findAgent(name: string): BaseAgent | undefined {
+    if (this.name === name) {
+      return this;
+    }
+
+    return this.findSubAgent(name);
+  }
+
+  /** 子孫だけから、名前で探す。子を前から順に、深さ優先で */
+  findSubAgent(name: string): BaseAgent | undefined {
+    for (const subAgent of this.subAgents) {
+      const result = subAgent.findAgent(name);
+      if (result) {
+        return result;
+      }
+    }
+
+    return undefined;
+  }
+
+  /** 自分用の箱を作る。呼ぶ側の箱の中身を全部写し、agent だけを自分にする */
+  protected createInvocationContext(parentContext: InvocationContext): InvocationContext {
+    return new InvocationContext({
+      ...parentContext,
+      agent: this,
+    });
+  }
+
+  /** 子の parentAgent に自分を入れる。もう親のいる子なら投げる（1 人のエージェントは、1 つの木の 1 か所にだけいる） */
+  private setParentAgentForSubAgents(): void {
+    for (const subAgent of this.subAgents) {
+      if (subAgent.parentAgent) {
+        throw new Error(
+          `Agent "${subAgent.name}" already has a parent agent, current parent: "${subAgent.parentAgent.name}", trying to add: "${this.name}"`,
+        );
+      }
+
+      subAgent.parentAgent = this;
+    }
+  }
+}
+
+/**
+ * 名前を確かめる。識別子の形（文字・_・$ で始まり、文字・数字・_・$・- が続く）で、'user' でないこと。
+ * 'user' は、利用者の発言の出来事の author に使うので、エージェントには付けられない。
+ */
+export function validateAgentName(name: string): string {
+  if (typeof name !== 'string' || !isIdentifier(name)) {
+    throw new Error(
+      `Found invalid agent name: "${name}". Agent name must be a valid identifier. It should start with a letter (a-z, A-Z) or an underscore (_), and can only contain letters, digits (0-9), underscores, and hyphens.`,
+    );
+  }
+
+  if (name === 'user') {
+    throw new Error(`Agent name cannot be 'user'. 'user' is reserved for end-user's input.`);
+  }
+
+  return name;
+}
+
+function isIdentifier(str: string): boolean {
+  return /^[\p{ID_Start}$_][\p{ID_Continue}$_-]*$/u.test(str);
+}
+
+/** 親をたどって、いちばん上まで上がる */
+function getRootAgent(rootAgent: BaseAgent): BaseAgent {
+  while (rootAgent.parentAgent) {
+    rootAgent = rootAgent.parentAgent;
+  }
+
+  return rootAgent;
+}

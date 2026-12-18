@@ -9,8 +9,11 @@
 // 実行の記録（telemetry）・道具の後片付け（close）は作っていない。
 // 第 11 回: 状態の変更（stateDelta）を、質問と一緒に渡せるようにした。質問の出来事の actions に載り、appendEvent が state に移す。
 // 第 12 回: 1 回の実行の箱 InvocationContext を作り（本物の 595〜649・805〜813 行）、質問を足す所・エージェント・出来事を足す所に渡す。
+// 第 14 回: 回すのは、渡されたエージェント（木の根）とは限らない。質問を足したあと、determineAgentForResumption で、
+// 最後に話したエージェントを選ぶ（本物の 826〜832 行 → 1619 行〜）。根の agent は BaseAgent にした。
+import type { BaseAgent } from '../agents/base_agent.ts';
 import { InvocationContext, newInvocationContextId, requireAgent } from '../agents/invocation_context.ts';
-import type { LlmAgent } from '../agents/llm_agent.ts';
+import { isLlmAgent } from '../agents/llm_agent.ts';
 import { createRunConfig } from '../agents/run_config.ts';
 import type { RunConfig } from '../agents/run_config.ts';
 import { SessionNotFoundError } from '../errors/session_not_found_error.ts';
@@ -25,8 +28,8 @@ import type { Session } from '../sessions/session.ts';
 export interface RunnerConfig {
   /** アプリの名前。セッションを引く表の 1 段目 */
   appName: string;
-  /** 回すエージェント */
-  agent: LlmAgent;
+  /** 回すエージェント（木の根） */
+  agent: BaseAgent;
   /** セッションをしまう係 */
   sessionService: BaseSessionService;
   /** 無いセッションを渡されたら作るか。既定は false（エラーにする） */
@@ -56,7 +59,7 @@ export interface RunEphemeralParams {
 
 export class Runner {
   readonly appName: string;
-  readonly agent: LlmAgent;
+  readonly agent: BaseAgent;
   readonly sessionService: BaseSessionService;
   readonly autoCreateSession: boolean;
 
@@ -139,6 +142,9 @@ export class Runner {
       return;
     }
 
+    // 第 14 回: 誰に回すかを決める。最後に話したエージェントが、親に戻れるなら、その人に（本物の 828〜832 行）
+    invocationContext.agent = this.determineAgentForResumption(invocationContext.session, this.agent);
+
     // 3. エージェントに箱を渡して回し、出来事を 1 つ受けるたびに足してから yield する
     for await (const event of requireAgent(invocationContext).runAsync(invocationContext)) {
       if (invocationContext.abortSignal?.aborted) {
@@ -152,6 +158,11 @@ export class Runner {
 
       yield outputEvent;
     }
+  }
+
+  /** 次に回すエージェントを決める（本物の 1338〜1347 行） */
+  private determineAgentForResumption(session: Session, rootAgent: BaseAgent): BaseAgent {
+    return determineAgentForResumption(session, rootAgent);
   }
 
   /** 1 回の実行の箱を作る（本物の 595〜649 行） */
@@ -210,4 +221,54 @@ export class Runner {
     });
     return outputEvent;
   }
+}
+
+/**
+ * 第 14 回: 次の質問を、どのエージェントに回すか。出来事を後ろから見て、user でない、木の中のエージェントの出来事を探す。
+ * 根なら根。根でなければ、isRoutableLlmAgent（自分と上の全員が LlmAgent で、親に戻れる）のときだけ、その人。どれでもなければ根。
+ * 本物では runner/runner.ts の determineAgentForResumption（1619〜1723 行）。
+ * 本物との違い: 本物の Case 1（最後の出来事が関数の結果なら、その関数を呼んだエージェント。再開のため。1624〜1680 行）は作っていない。
+ * 本物は、中止の出来事と、再開のための状態だけの出来事も飛ばす（1693〜1700 行）。
+ */
+export function determineAgentForResumption(session: Session, rootAgent: BaseAgent): BaseAgent {
+  // Case 2: 後ろから見て、最後に話した、移せるエージェント
+  for (let i = session.events.length - 1; i >= 0; i--) {
+    const event = session.events[i]!;
+    if (event.author === 'user' || !event.author) {
+      continue;
+    }
+
+    if (event.author === rootAgent.name) {
+      return rootAgent;
+    }
+
+    const agent = rootAgent.findSubAgent(event.author);
+    if (!agent) {
+      // 木に無い名前の出来事は飛ばす（本物は警告を出す）
+      continue;
+    }
+    if (isRoutableLlmAgent(agent)) {
+      return agent;
+    }
+  }
+  // Case 3: 根
+  return rootAgent;
+}
+
+/**
+ * このエージェントから、木の上へ移っていけるか。自分と上の全員が LlmAgent で、誰も disallowTransferToParent でないこと。
+ * 本物では runner/runner.ts の isRoutableLlmAgent（1780〜1792 行）。
+ */
+export function isRoutableLlmAgent(agentToRun: BaseAgent): boolean {
+  let agent: BaseAgent | undefined = agentToRun;
+  while (agent) {
+    if (!isLlmAgent(agent)) {
+      return false;
+    }
+    if (agent.disallowTransferToParent) {
+      return false;
+    }
+    agent = agent.parentAgent;
+  }
+  return true;
 }

@@ -105,3 +105,16 @@ export type {
   SingleBeforeModelCallback,
   SingleBeforeToolCallback,
 } from './agents/llm_agent.ts';
+
+// 第 14 回: サブエージェントと transfer_to_agent（エージェントの木・移す道具・移した相手を同じ箱で回す・次の質問の受け手）
+export { BaseAgent, validateAgentName } from './agents/base_agent.ts';
+export type { BaseAgentConfig } from './agents/base_agent.ts';
+export { isLlmAgent } from './agents/llm_agent.ts';
+export {
+  AGENT_TRANSFER_LLM_REQUEST_PROCESSOR,
+  AgentTransferLlmRequestProcessor,
+  buildTransferTool,
+  getTransferTargets,
+  hasTransferTargets,
+} from './agents/processors/agent_transfer_llm_request_processor.ts';
+export { determineAgentForResumption, isRoutableLlmAgent } from './runner/runner.ts';

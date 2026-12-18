@@ -35,6 +35,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep11` | 第 11 回 State | `State`（`set` が `session.state` と `stateDelta` の両方に書く）・`Context.state` と `ReadonlyContext`・`appendEvent` の `temp:` の扱い（`trimTempDeltaState`）・`app:` と `user:` の状態（`mergeStates`）・指示文の `{key}` を埋める `injectSessionState`・`appendInstructions`・指示文を返す関数 `InstructionProvider`・`outputKey`・`Runner.runAsync` の `stateDelta` |
 | `ep12` | 第 12 回 InvocationContext と ToolContext | `InvocationContext`（1 回の実行で 1 つの箱。`userContent`・`session`・`agent`・`runConfig`・`abortSignal`・`endInvocation`・`incrementLlmCallCount`・`clone`）・`requireAgent`・`createRunConfig`・`ReadonlyContext` と `Context` の読む口（`userContent`・`invocationId`・`userId`・`sessionId`・`agentName`・`session`・`abortSignal`）・別名の `ToolContext` と `CallbackContext`・`LlmAgent.runAsync(invocationContext)` と `createInvocationContext`（自分用の写し）・`processLlmRequest` の `toolContext` |
 | `ep13` | 第 13 回 コールバック | `LlmAgent` の `beforeModelCallback`・`afterModelCallback`・`beforeToolCallback`・`afterToolCallback`（1 つでも配列でも）と `canonicalBeforeModelCallbacks` など・`handleBeforeModelCallback`・`handleAfterModelCallback`・`inheritUnsetModelFields`・`handleFunctionCallsAsync` の `beforeToolCallbacks` と `afterToolCallbacks`・`normalizeCallbackResponse`・`Promise.allSettled` で待つ |
+| `ep14` | 第 14 回 サブエージェントと transfer_to_agent | `BaseAgent`（`name`・`description`・`parentAgent`・`subAgents`・`rootAgent`・`findAgent`・`findSubAgent`・`validateAgentName`。`runAsync` と `createInvocationContext` を `LlmAgent` から移した）・`LlmAgent` の `disallowTransferToParent`・`disallowTransferToPeers`・`isLlmAgent`・`getTransferTargets`・`buildTransferTool`・`AgentTransferLlmRequestProcessor`・`handleFunctionCallsPostprocess` と `getAgentByName`・`runAsyncImpl` の `stepTransferred`・`getContents` の `agentName`（ほかのエージェントの発言を「For context:」に）・`Runner` の `determineAgentForResumption` と `isRoutableLlmAgent` |
 
 続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
 
@@ -540,6 +541,57 @@ mini-adk にはまだ `Runner` が無いので（第 10 回）、実行例 `exam
 
 作らなかったもの: エージェントの前後（`beforeAgentCallback`・`afterAgentCallback`。`core/src/agents/base_agent.ts`）、プラグインと `onModelErrorCallback`・`onToolErrorCallback`。
 
+### 第 14 回 サブエージェントと transfer_to_agent（`ep14`）
+
+エージェントの下に、別のエージェント（サブエージェント）を並べられるようにしました。モデルが `transfer_to_agent` を呼ぶと、その名前のエージェントが、同じ実行の中で続きを答えます。
+
+`transfer_to_agent` は、名前を書くだけの道具です。`execute` は `toolContext.actions.transferToAgent = args.agent_name` と書いて `'Transfer queued'` を返すだけで、
+相手のエージェントは動かしません（`core/src/agents/processors/agent_transfer_llm_request_processor.ts` 102〜108 行）。
+動かすのは、道具を呼んだ側の `LlmAgent` です。関数の結果の出来事の `actions.transferToAgent` を読み、`getAgentByName` で相手を探し、
+同じ `InvocationContext` で `nextAgent.runAsync(invocationContext)` を回して、相手の出来事をそのまま `yield` します
+（`core/src/agents/llm_agent.ts` 2991〜3004 行・3101〜3117 行）。移した一歩のあとは、自分のモデルを呼び直しません（`stepTransferred`。1714〜1723・1743〜1748 行）。
+
+| 移せる相手（`getTransferTargets`） | 条件 |
+|---|---|
+| 自分の `subAgents` | いつも |
+| 親 | 親が `LlmAgent` で、`disallowTransferToParent` でない |
+| 兄弟（親の `subAgents` から自分を除く） | 親が `LlmAgent` で、`disallowTransferToPeers` でない |
+
+移せる相手がいると、一歩ごとに、依頼に 2 つが足されます（`AgentTransferLlmRequestProcessor.runAsync`。130〜155 行）。
+
+- 指示文: 相手の名前と `description` を並べ、「ほかの係が合うなら `transfer_to_agent` を呼ぶ」と書いた英文（本物と同じ文）。
+- 道具: `transfer_to_agent`。引数 `agent_name` の取れる値（`enum`）は、今の相手の名前だけ。だから道具は、一歩ごとに作り直します。
+  相手にいない名前は引数の確かめで失敗し、道具の失敗としてモデルに返ります。
+
+移った相手の依頼では、ほかのエージェントの出来事が「For context:」で始まる user の発言に直ります（`getContents` の `agentName`。
+`core/src/agents/processors/content_processor_utils.ts` 88〜95・570〜636 行）。
+
+次の質問は、最後に話したエージェントが受けます。`Runner` が、質問を足したあと、出来事を後ろから見て選びます
+（`determineAgentForResumption`。`core/src/runner/runner.ts` 826〜832・1682〜1722 行）。ただし、そのエージェントか、その上の誰かが
+`disallowTransferToParent` なら、根に戻ります（`isRoutableLlmAgent`。1780〜1792 行）。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/agents/base_agent.ts` | `BaseAgent`・`validateAgentName` | `core/src/agents/base_agent.ts` 99〜202・328〜371・480〜549・703〜767 行 |
+| `src/agents/processors/agent_transfer_llm_request_processor.ts` | `getTransferTargets`・`hasTransferTargets`・`buildTransferTool`・`AgentTransferLlmRequestProcessor`・`AGENT_TRANSFER_LLM_REQUEST_PROCESSOR` | 同じ名前のファイルの 39〜209 行 |
+| `src/agents/llm_agent.ts` | `BaseAgent` を継ぐ・`isLlmAgent`・`disallowTransferToParent`・`disallowTransferToPeers`・一歩ごとに係を呼ぶ・`handleFunctionCallsPostprocess`・`getAgentByName`・`stepTransferred` | `core/src/agents/llm_agent.ts` 683〜694・1037〜1051・1155〜1156・1231〜1238・1694〜1748・2880〜3005・3101〜3117 行 |
+| `src/agents/processors/content_processor_utils.ts` | `getContents(events, agentName)`・`convertForeignEvent` | `core/src/agents/processors/content_processor_utils.ts` 65〜113・510〜512・570〜636 行 |
+| `src/runner/runner.ts` | `determineAgentForResumption`・`isRoutableLlmAgent`・`agent` を `BaseAgent` に | `core/src/runner/runner.ts` 826〜832・1338〜1347・1619〜1723・1780〜1792 行 |
+| `src/agents/invocation_context.ts`・`src/runner/in_memory_runner.ts` | `agent` の型を `BaseAgent` に | — |
+| `examples/ep14.ts` | 実行例（`npm run ep14 -- tree`・`request`・`transfer`・`next`・`claude`。`claude` だけが claude を 4 回くらい起動する） | — |
+| `test/ep14_transfer.test.ts` | 上の動きのテスト 35 個（`claude` は呼ばない） | — |
+
+本物との違い:
+
+- 本物の `LlmAgent` は、依頼を組み立てる係を列（`requestProcessors`）で持ち、移す係は列の最後に入ります。親にも兄弟にも移さず子もいないときは、列に入れません（1231〜1238 行。入れても相手は 0 人なので、足すものは同じく無い）。mini-adk は `runOneStepAsync` が毎回直に呼びます。
+- 本物は、係が出した出来事の `transferToAgent` でも移ります（2533〜2551 行。止めた実行の再開のため）。mini-adk は、関数の結果の出来事だけです。
+- 本物は、自分の出来事かどうかを枝（`branch`）でも見ます（`isOwnBranchEvent`）。mini-adk には枝が無いので、`author` だけで見ます。
+- `determineAgentForResumption` の Case 1（最後の出来事が関数の結果なら、それを頼んだエージェント。再開のため）は作っていません。
+- `getContents` は、考えた過程（`thought`）の `Part` や、画像などの `Part` を見分けません。
+
+作らなかったもの: エージェントの前後のコールバック（`beforeAgentCallback`・`afterAgentCallback`）、`clone`、声の会話（`runLive`）、
+順に・同時に・繰り返し回す組み合わせのエージェント（第 15 回）、エージェントを道具にする `AgentTool`（第 16 回）。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -560,6 +612,7 @@ $ npm run ep10 -- order     # 第 10 回の実行例（Runner。break・missing�
 $ npm run ep11 -- ways      # 第 11 回の実行例（State と指示文の {key}。prefix・template・output も claude を呼ばない。claude は 3 回くらい起動する）
 $ npm run ep12 -- boxes     # 第 12 回の実行例（2 段の箱。reuse・stop・copy も claude を呼ばない。claude は 2 回くらい起動する）
 $ npm run ep13 -- order     # 第 13 回の実行例（コールバック。before・rewrite・list・throw・history も claude を呼ばない。claude は 2 回くらい起動する）
+$ npm run ep14 -- transfer  # 第 14 回の実行例（サブエージェントと transfer_to_agent。tree・request・next も claude を呼ばない。claude は 4 回くらい起動する）
 ```
 
 ## 作り
@@ -571,7 +624,7 @@ $ npm run ep13 -- order     # 第 13 回の実行例（コールバック。befo
 - `src/index.ts` … 入口。回が進むごとに、ここから部品を出す。
 - `src/models/` … モデルの口（`BaseLlm`）と、渡すもの・返るもの。偽物のモデル（`ScriptedLlm`）と、`claude` コマンドを呼ぶモデル（`ClaudeCliLlm`）。
 - `src/tools/` … 道具の土台（`BaseTool`）と、関数を道具にする `FunctionTool`。
-- `src/agents/` … エージェント（`LlmAgent`）と、道具を動かす `handleFunctionCallsAsync`（第 7 回から）。
+- `src/agents/` … エージェント（`LlmAgent`）と、道具を動かす `handleFunctionCallsAsync`（第 7 回から）。エージェントの土台 `BaseAgent` と、移す係（第 14 回から）。
 - `src/events/` … 出来事（`Event`）と、それを読む関数（第 7 回から）。出来事に付く「したこと」（`EventActions`。第 8 回から）。
 - `src/sessions/` … 会話の入れ物（`Session`）と、それをしまう係（`InMemorySessionService`。第 9 回から）。状態を読み書きする `State`（第 11 回から）。
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。

@@ -2,8 +2,10 @@
 // 本物では adk-js/core/src/agents/invocation_context.ts の class InvocationContext（297〜783 行）・InvocationCostManager（228〜256 行）・
 // LlmCallsLimitExceededError（194〜202 行）・newInvocationContextId（785〜787 行。第 8 回から）・requireAgent（1363〜1371 行）。
 //
-// 作る所: Runner の createInvocationContext（実行のはじめに 1 つ）と、LlmAgent の createInvocationContext（エージェントが自分用に写す）。
+// 作る所: Runner の createInvocationContext（実行のはじめに 1 つ）と、BaseAgent の createInvocationContext（エージェントが自分用に写す。第 13 回までは LlmAgent にあった）。
 // 使う所: 道具に渡す Context（context.ts）が、これを指す。
+//
+// 第 14 回: agent の型を BaseAgent にした（移した先のエージェントも、同じ箱の写しで回るため）。
 //
 // 本物との違い: 本物は、ファイル・記憶・認証の係、プラグイン、枝（branch）、声の会話、再開、圧縮なども持つ。
 // mini-adk は、ここまでの回で作ったものだけを持つ。
@@ -12,14 +14,14 @@ import type { Content } from '../genai_types.ts';
 import type { BaseSessionService } from '../sessions/base_session_service.ts';
 import { createSession } from '../sessions/session.ts';
 import type { Session } from '../sessions/session.ts';
-import type { LlmAgent } from './llm_agent.ts';
+import type { BaseAgent } from './base_agent.ts';
 import type { RunConfig } from './run_config.ts';
 
 /** InvocationContext を作るときに渡すもの（本物の 124〜182 行） */
 export interface InvocationContextParams {
   sessionService?: BaseSessionService;
   invocationId: string;
-  agent?: LlmAgent;
+  agent?: BaseAgent;
   userContent?: Content;
   session: Session;
   endInvocation?: boolean;
@@ -55,7 +57,7 @@ export class InvocationContext {
   /** 1 回の実行の id（e- で始まる） */
   readonly invocationId: string;
   /** 今、動いているエージェント */
-  agent?: LlmAgent;
+  agent?: BaseAgent;
   /** この実行を始めた質問 */
   readonly userContent?: Content;
   /** 会話 1 つ（出来事と状態） */
@@ -107,7 +109,7 @@ export function newInvocationContextId(): string {
 }
 
 /** 箱の中のエージェントを返す。無ければ投げる（本物の 1363〜1371 行） */
-export function requireAgent(ctx: InvocationContext): LlmAgent {
+export function requireAgent(ctx: InvocationContext): BaseAgent {
   if (!ctx.agent) {
     throw new Error('InvocationContext.agent is not set: there is no agent at this level.');
   }
