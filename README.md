@@ -36,6 +36,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep12` | 第 12 回 InvocationContext と ToolContext | `InvocationContext`（1 回の実行で 1 つの箱。`userContent`・`session`・`agent`・`runConfig`・`abortSignal`・`endInvocation`・`incrementLlmCallCount`・`clone`）・`requireAgent`・`createRunConfig`・`ReadonlyContext` と `Context` の読む口（`userContent`・`invocationId`・`userId`・`sessionId`・`agentName`・`session`・`abortSignal`）・別名の `ToolContext` と `CallbackContext`・`LlmAgent.runAsync(invocationContext)` と `createInvocationContext`（自分用の写し）・`processLlmRequest` の `toolContext` |
 | `ep13` | 第 13 回 コールバック | `LlmAgent` の `beforeModelCallback`・`afterModelCallback`・`beforeToolCallback`・`afterToolCallback`（1 つでも配列でも）と `canonicalBeforeModelCallbacks` など・`handleBeforeModelCallback`・`handleAfterModelCallback`・`inheritUnsetModelFields`・`handleFunctionCallsAsync` の `beforeToolCallbacks` と `afterToolCallbacks`・`normalizeCallbackResponse`・`Promise.allSettled` で待つ |
 | `ep14` | 第 14 回 サブエージェントと transfer_to_agent | `BaseAgent`（`name`・`description`・`parentAgent`・`subAgents`・`rootAgent`・`findAgent`・`findSubAgent`・`validateAgentName`。`runAsync` と `createInvocationContext` を `LlmAgent` から移した）・`LlmAgent` の `disallowTransferToParent`・`disallowTransferToPeers`・`isLlmAgent`・`getTransferTargets`・`buildTransferTool`・`AgentTransferLlmRequestProcessor`・`handleFunctionCallsPostprocess` と `getAgentByName`・`runAsyncImpl` の `stepTransferred`・`getContents` の `agentName`（ほかのエージェントの発言を「For context:」に）・`Runner` の `determineAgentForResumption` と `isRoutableLlmAgent` |
+| `ep15` | 第 15 回 SequentialAgent・ParallelAgent・LoopAgent | モデルを持たない 3 つのエージェント `SequentialAgent`（順に）・`ParallelAgent`（同時に。`createBranchAbort`・`createBranchCtxForSubAgent`・`mergeAgentRuns`）・`LoopAgent`（繰り返し。`maxIterations`）・止める道具 `ExitLoopTool` と `EXIT_LOOP`・`InvocationContext.branch` と、出来事の `branch`・`getContents` の枝の絞り込み（`isSegmentPrefix`） |
 
 続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
 
@@ -590,7 +591,62 @@ mini-adk にはまだ `Runner` が無いので（第 10 回）、実行例 `exam
 - `getContents` は、考えた過程（`thought`）の `Part` や、画像などの `Part` を見分けません。
 
 作らなかったもの: エージェントの前後のコールバック（`beforeAgentCallback`・`afterAgentCallback`）、`clone`、声の会話（`runLive`）、
-順に・同時に・繰り返し回す組み合わせのエージェント（第 15 回）、エージェントを道具にする `AgentTool`（第 16 回）。
+順に・同時に・繰り返し回す組み合わせのエージェント（第 15 回で作った）、エージェントを道具にする `AgentTool`（第 16 回）。
+
+### 第 15 回 SequentialAgent・ParallelAgent・LoopAgent（`ep15`）
+
+モデルを持たないエージェントを 3 つ作りました。どれも `BaseAgent` を継ぎ、`runAsyncImpl` の中で、子（`subAgents`）の `runAsync` に自分の箱を渡して回し、
+子の出来事を受け取るたびに、そのまま `yield` するだけです。違うのは、子の回し方だけです。
+
+| エージェント | 子の回し方 | 本物（adk-js/） |
+|---|---|---|
+| `SequentialAgent` | 前から 1 人ずつ（`for`） | `core/src/agents/sequential_agent.ts` の `runAsyncImpl`（93〜157 行。子を回すのは 127 行） |
+| `ParallelAgent` | 全員の `runAsync` を先に呼び、`mergeAgentRuns` が `Promise.race` で、来た順に 1 本にまとめる | `core/src/agents/parallel_agent.ts` の `runAsyncImpl`（61〜141 行）・`mergeAgentRuns`（253〜293 行） |
+| `LoopAgent` | 前から 1 人ずつを、`while` で繰り返す。子の出来事に `actions.escalate` があれば、その子が終わった所で止まる。`maxIterations` 周でも止まる | `core/src/agents/loop_agent.ts` の `runAsyncImpl`（119〜207 行。`escalate` は 176〜178 行） |
+
+`escalate` を書くのは、道具の `exit_loop` です（`core/src/tools/exit_loop_tool.ts` 45〜51 行）。中身は 2 行で、`toolContext.actions.escalate = true` と
+`toolContext.actions.skipSummarization = true` を書いて、空の文字を返すだけです。`escalate` は関数の結果の出来事に載り、`LoopAgent` が読んで止まります。
+`skipSummarization` があると `isFinalResponse` が `true` を返すので、道具を呼んだ `LlmAgent` も、結果をまとめるためにモデルを呼び直しません。
+
+`ParallelAgent` は、子ごとに枝（`branch`。「親の名前.子の名前」）を付けた箱を作ります（`createBranchCtxForSubAgent`。本物の 192〜208 行）。
+出来事に枝が付き、依頼の `contents` を組み直すとき、兄弟の枝の出来事は外れます（`getContents` の `currentBranch` → `isSegmentPrefix`。本物の
+`core/src/agents/processors/content_processor_utils.ts` 115〜121 行と `core/src/utils/branch_trie.ts` 15〜24 行）。同時に動く子どうしは、互いの途中の発言を読みません。
+`ParallelAgent` の後に置いた子（枝なし）は、両方の枝の出来事を読みます。
+
+`mergeAgentRuns` は、子ごとに次の出来事を 1 つだけ待ち、流し終えてから、その子の次を頼みます（本物の 268・276・281 行）。
+そのため、1 人の子は、出した出来事が受け取られる（`Runner` がセッションに足す）まで先へ進みません。直の子の出来事に `escalate` があれば、
+そこで終わり、兄弟の止める合図（`createBranchAbort` で作った、親とは別の `AbortController`）を止めます。
+
+`npm run ep15 -- time` で、0.3 秒かかる偽物のモデルを 2 人つないで、かかった時間を比べた結果（手元の Mac。動かすたびに少し変わります）:
+
+| 根 | かかった時間 |
+|---|---|
+| `SequentialAgent` | 610 ms |
+| `ParallelAgent` | 310 ms |
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/agents/sequential_agent.ts` | `SequentialAgent`・`isSequentialAgent` | `core/src/agents/sequential_agent.ts` 57〜157 行 |
+| `src/agents/parallel_agent.ts` | `ParallelAgent`・`isParallelAgent`・`createBranchAbort`・`createBranchCtxForSubAgent`・`nextAgentRunStep`・`asksThisAgentToExit`・`mergeAgentRuns` | `core/src/agents/parallel_agent.ts` 21〜141・151〜293 行 |
+| `src/agents/loop_agent.ts` | `LoopAgent`（`maxIterations`。省くと `Number.MAX_SAFE_INTEGER`）・`LoopAgentConfig`・`isLoopAgent` | `core/src/agents/loop_agent.ts` 62〜207 行 |
+| `src/tools/exit_loop_tool.ts` | `ExitLoopTool`・`EXIT_LOOP` | `core/src/tools/exit_loop_tool.ts` 20〜57 行 |
+| `src/utils/branch_trie.ts` | `isSegmentPrefix` | `core/src/utils/branch_trie.ts` 15〜24 行 |
+| `src/agents/invocation_context.ts` | `branch` | `core/src/agents/invocation_context.ts` 130・317・486 行 |
+| `src/agents/llm_agent.ts`・`src/agents/functions.ts` | 出来事に箱の `branch` を付ける・`getContents` に今の枝を渡す | `core/src/agents/llm_agent.ts` 2615〜2619 行、`core/src/agents/functions.ts` 762 行、`core/src/agents/processors/content_request_processor.ts` 171〜179 行 |
+| `src/agents/processors/content_processor_utils.ts` | `getContents(events, agentName, currentBranch)`・`isEventBelongsToBranch` | `core/src/agents/processors/content_processor_utils.ts` 65〜121 行 |
+| `examples/ep15.ts` | 実行例（`npm run ep15 -- seq`・`parallel`・`time`・`loop`・`max`・`claude`。`claude` だけが claude を 4〜8 回起動する） | — |
+| `test/ep15_workflow_agents.test.ts` | 上の動きのテスト 35 個（`claude` は呼ばない） | — |
+
+本物との違い:
+
+- 本物の 3 つは、止めた実行の再開のための状態（`loadAgentState`・`setAgentState`・`createAgentStateEvent`・`PauseTracker`・`endOfAgents`）を持ちます。mini-adk にはありません。
+- 声の会話（`runLiveImpl`）はありません（本物の `SequentialAgent` は、子に `task_completed` の道具を足します。`ParallelAgent` は本物でも未対応）。
+- 本物は、閉じ忘れを防ぐ包み `Aclosing`（`core/src/utils/context_utils.ts`）で子の流れを回します。mini-adk は `for await` と `return()` です。
+- 本物の v2.6.0 では、3 つのクラスに `@deprecated` が付いています（`Workflow` を使うように、と書いてある。`sequential_agent.ts` 78〜86 行・`parallel_agent.ts` 46〜54 行・`loop_agent.ts` 97〜105 行）。
+- `LlmAgent` の `runAsyncImpl` が「自分の出来事か」を見るのは、まだ `author` だけです（本物は枝も見る。`isOwnBranchEvent`）。
+- 本物の `runAndHandleError` は、エラーの出来事に `branch` を付けません（`llm_agent.ts` 3465〜3470 行）。mini-adk も同じです。
+
+作らなかったもの: `Workflow`（本物の `core/src/workflow/`）、エージェントを道具にする `AgentTool`（第 16 回）、`isolationScope`。
 
 ## 使い方
 
@@ -613,6 +669,7 @@ $ npm run ep11 -- ways      # 第 11 回の実行例（State と指示文の {ke
 $ npm run ep12 -- boxes     # 第 12 回の実行例（2 段の箱。reuse・stop・copy も claude を呼ばない。claude は 2 回くらい起動する）
 $ npm run ep13 -- order     # 第 13 回の実行例（コールバック。before・rewrite・list・throw・history も claude を呼ばない。claude は 2 回くらい起動する）
 $ npm run ep14 -- transfer  # 第 14 回の実行例（サブエージェントと transfer_to_agent。tree・request・next も claude を呼ばない。claude は 4 回くらい起動する）
+$ npm run ep15 -- loop      # 第 15 回の実行例（順に・同時に・繰り返し。seq・parallel・time・max も claude を呼ばない。claude は 4〜8 回起動する）
 ```
 
 ## 作り
@@ -623,10 +680,11 @@ $ npm run ep14 -- transfer  # 第 14 回の実行例（サブエージェント�
   （tsconfig.json の `allowImportingTsExtensions`）。
 - `src/index.ts` … 入口。回が進むごとに、ここから部品を出す。
 - `src/models/` … モデルの口（`BaseLlm`）と、渡すもの・返るもの。偽物のモデル（`ScriptedLlm`）と、`claude` コマンドを呼ぶモデル（`ClaudeCliLlm`）。
-- `src/tools/` … 道具の土台（`BaseTool`）と、関数を道具にする `FunctionTool`。
-- `src/agents/` … エージェント（`LlmAgent`）と、道具を動かす `handleFunctionCallsAsync`（第 7 回から）。エージェントの土台 `BaseAgent` と、移す係（第 14 回から）。
+- `src/tools/` … 道具の土台（`BaseTool`）と、関数を道具にする `FunctionTool`。繰り返しを止める `exit_loop`（第 15 回から）。
+- `src/agents/` … エージェント（`LlmAgent`）と、道具を動かす `handleFunctionCallsAsync`（第 7 回から）。エージェントの土台 `BaseAgent` と、移す係（第 14 回から）。子を順に・同時に・繰り返し回す `SequentialAgent`・`ParallelAgent`・`LoopAgent`（第 15 回から）。
 - `src/events/` … 出来事（`Event`）と、それを読む関数（第 7 回から）。出来事に付く「したこと」（`EventActions`。第 8 回から）。
 - `src/sessions/` … 会話の入れ物（`Session`）と、それをしまう係（`InMemorySessionService`。第 9 回から）。状態を読み書きする `State`（第 11 回から）。
+- `src/utils/` … 小さな道具の関数（枝を比べる `isSegmentPrefix`。第 15 回から）。
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
 - `examples/` … 回ごとの実行例。

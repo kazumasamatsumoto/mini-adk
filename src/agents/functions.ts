@@ -156,6 +156,8 @@ function buildResponseEvent(
     author,
     content: { role: 'user', parts: [{ functionResponse }] },
     actions: toolContext.actions,
+    // 第 15 回: 箱の枝を付ける（本物の 762 行）
+    branch: toolContext.invocationContext.branch,
   });
 }
 

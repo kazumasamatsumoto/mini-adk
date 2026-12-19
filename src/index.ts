@@ -118,3 +118,11 @@ export {
   hasTransferTargets,
 } from './agents/processors/agent_transfer_llm_request_processor.ts';
 export { determineAgentForResumption, isRoutableLlmAgent } from './runner/runner.ts';
+
+// 第 15 回: SequentialAgent・ParallelAgent・LoopAgent（モデルを持たず、子を順に・同時に・繰り返し回す）と exit_loop
+export { SequentialAgent, isSequentialAgent } from './agents/sequential_agent.ts';
+export { ParallelAgent, isParallelAgent } from './agents/parallel_agent.ts';
+export { LoopAgent, isLoopAgent } from './agents/loop_agent.ts';
+export type { LoopAgentConfig } from './agents/loop_agent.ts';
+export { EXIT_LOOP, ExitLoopTool } from './tools/exit_loop_tool.ts';
+export { isSegmentPrefix } from './utils/branch_trie.ts';

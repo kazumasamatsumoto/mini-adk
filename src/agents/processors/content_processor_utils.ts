@@ -7,16 +7,23 @@
 // （本物の isEventFromAnotherAgent 510〜512 行・convertForeignEvent 570〜636 行）。
 // ほかのエージェントの返事を role: 'model' のまま並べると、モデルは自分が言ったことだと読んでしまうため。
 //
-// 本物との違い: 本物は、枝（branch）の違う出来事を外し、関数の結果の並びを整え、adk- で始まる関数呼び出しの id を外し、
+// 第 15 回: 今の枝（currentBranch）を受け取るようにした。兄弟の枝の出来事は外す（本物の isEventBelongsToBranch 115〜121 行 → utils/branch_trie.ts の isSegmentPrefix）。
+// ParallelAgent が同時に回す子どうしが、互いの途中の発言を読まないようにするため。
+//
+// 本物との違い: 本物は、関数の結果の並びを整え、adk- で始まる関数呼び出しの id を外し、
 // 考えた過程（thought）の Part を見せないようにしてから並べる。mini-adk は、ほかのエージェントの発言を直すだけで、あとは写して順に並べる。
 import type { Content } from '../../genai_types.ts';
 import { createEvent } from '../../events/event.ts';
 import type { Event } from '../../events/event.ts';
+import { isSegmentPrefix } from '../../utils/branch_trie.ts';
 
-/** agentName を渡さなければ、第 13 回までと同じく、content を写して並べるだけ */
-export function getContents(events: readonly Event[], agentName?: string): Content[] {
+/** agentName を渡さなければ、第 13 回までと同じく、content を写して並べるだけ。currentBranch を渡さなければ、全部の枝を読む */
+export function getContents(events: readonly Event[], agentName?: string, currentBranch?: string): Content[] {
   const contents: Content[] = [];
   for (const includedEvent of events) {
+    if (!isEventBelongsToBranch(includedEvent, currentBranch)) {
+      continue;
+    }
     const event = agentName && isEventFromAnotherAgent(agentName, includedEvent) ? convertForeignEvent(includedEvent) : includedEvent;
     if (!event?.content) {
       continue;
@@ -24,6 +31,11 @@ export function getContents(events: readonly Event[], agentName?: string): Conte
     contents.push(structuredClone(event.content));
   }
   return contents;
+}
+
+/** 今の枝から見える出来事か。今の枝が無い・出来事に枝が無いなら見える（本物の 115〜121 行） */
+function isEventBelongsToBranch(event: Event, currentBranch?: string): boolean {
+  return !currentBranch || !event.branch || isSegmentPrefix(currentBranch, event.branch);
 }
 
 /** 自分でも user でもない author の出来事か */

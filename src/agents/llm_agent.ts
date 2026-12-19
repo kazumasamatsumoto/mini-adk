@@ -32,6 +32,9 @@
 // 関数の結果の出来事に actions.transferToAgent があれば、その名前のエージェントを探し（getAgentByName。本物の 3101〜3117 行）、
 // 同じ箱で runAsync を回して、その出来事をそのまま流す（handleFunctionCallsPostprocess。本物の 2991〜3004 行）。
 // 移したら、自分のループは止める（runAsyncImpl の stepTransferred。本物の 1714〜1723・1743〜1748 行）。
+//
+// 第 15 回: 出来事に、箱の枝（branch）を付ける（modelResponseEvent。本物の 2615〜2619 行）。
+// 依頼の contents は、今の枝から見える出来事だけで組み直す（本物の content_request_processor.ts 171〜179 行の invocationContext.branch）。
 import type { Content } from '../genai_types.ts';
 import { BaseAgent } from './base_agent.ts';
 import type { BaseAgentConfig } from './base_agent.ts';
@@ -305,7 +308,8 @@ export class LlmAgent extends BaseAgent {
     // contents は、セッションの出来事の列から組み直す（本物の CONTENT_REQUEST_PROCESSOR）
     const llmRequest: LlmRequest = {
       // 第 14 回: 自分の名前を渡す。ほかのエージェントの発言は「For context:」の user の発言に直る
-      contents: getContents(invocationContext.session.events, this.name),
+      // 第 15 回: 今の枝も渡す。ParallelAgent の兄弟の枝の出来事は入らない
+      contents: getContents(invocationContext.session.events, this.name, invocationContext.branch),
       toolsDict: Object.create(null) as Record<string, BaseTool>,
       config: {},
     };
@@ -322,6 +326,7 @@ export class LlmAgent extends BaseAgent {
     const modelResponseEvent = createEvent({
       invocationId: invocationContext.invocationId,
       author: this.name,
+      branch: invocationContext.branch,
     });
     for (const tool of this.tools) {
       // 宣言を足すときにも、道具に文脈を渡す。actions は、モデルの返事の出来事のもの（本物の 2627〜2630・2666 行）
