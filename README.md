@@ -37,6 +37,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep13` | 第 13 回 コールバック | `LlmAgent` の `beforeModelCallback`・`afterModelCallback`・`beforeToolCallback`・`afterToolCallback`（1 つでも配列でも）と `canonicalBeforeModelCallbacks` など・`handleBeforeModelCallback`・`handleAfterModelCallback`・`inheritUnsetModelFields`・`handleFunctionCallsAsync` の `beforeToolCallbacks` と `afterToolCallbacks`・`normalizeCallbackResponse`・`Promise.allSettled` で待つ |
 | `ep14` | 第 14 回 サブエージェントと transfer_to_agent | `BaseAgent`（`name`・`description`・`parentAgent`・`subAgents`・`rootAgent`・`findAgent`・`findSubAgent`・`validateAgentName`。`runAsync` と `createInvocationContext` を `LlmAgent` から移した）・`LlmAgent` の `disallowTransferToParent`・`disallowTransferToPeers`・`isLlmAgent`・`getTransferTargets`・`buildTransferTool`・`AgentTransferLlmRequestProcessor`・`handleFunctionCallsPostprocess` と `getAgentByName`・`runAsyncImpl` の `stepTransferred`・`getContents` の `agentName`（ほかのエージェントの発言を「For context:」に）・`Runner` の `determineAgentForResumption` と `isRoutableLlmAgent` |
 | `ep15` | 第 15 回 SequentialAgent・ParallelAgent・LoopAgent | モデルを持たない 3 つのエージェント `SequentialAgent`（順に）・`ParallelAgent`（同時に。`createBranchAbort`・`createBranchCtxForSubAgent`・`mergeAgentRuns`）・`LoopAgent`（繰り返し。`maxIterations`）・止める道具 `ExitLoopTool` と `EXIT_LOOP`・`InvocationContext.branch` と、出来事の `branch`・`getContents` の枝の絞り込み（`isSegmentPrefix`） |
+| `ep16` | 第 16 回 AgentTool | エージェントを道具にする `AgentTool`（宣言の名前と説明は包んだエージェントのもの、引数は `request` の文字 1 つ。`runAsync` が新しい `Runner` と `InMemorySessionService` で使い捨てのセッションを作って子を回し、最後の発言の文章を返す）・`isAgentTool`・`AgentToolConfig`・`isInternalStateKey`・`publicState`・`INTERNAL_STATE_PREFIX`・`Part.thought` |
 
 続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
 
@@ -648,6 +649,48 @@ mini-adk にはまだ `Runner` が無いので（第 10 回）、実行例 `exam
 
 作らなかったもの: `Workflow`（本物の `core/src/workflow/`）、エージェントを道具にする `AgentTool`（第 16 回）、`isolationScope`。
 
+### 第 16 回 AgentTool（`ep16`）
+
+エージェントを、道具（ツール）として呼べるようにしました。親のエージェントのモデルが、子のエージェントを関数のように呼び、答えを関数の結果として受け取ります。
+第 14 回の `transfer_to_agent` は、続きの返事を相手に任せます。`AgentTool` は、子の答えを受け取ったあと、親のモデルがもう 1 回呼ばれて、親が答えます。
+
+`AgentTool` も、ほかの道具と同じ 2 つの仕事をします（本物は `core/src/tools/agent_tool.ts`）。
+
+1. モデルに自分を知らせる（`_getDeclaration`。218〜253 行）… 名前と説明は、包んだエージェントの `name` と `description`（constructor の 206〜216 行）。
+   引数は `request`（文字）1 つです（229〜242 行。エージェントに `inputSchema` が無いとき）。
+2. 頼まれたら動く（`runAsync`。255〜389 行）… 呼ぶ側は、ほかの道具と同じ `core/src/agents/functions.ts` の `callToolAsync`（228 行の `tool.runAsync({args, toolContext})`）。
+
+`runAsync` の中は、次の順です。
+
+| 順 | すること | 本物（agent_tool.ts） |
+|---|---|---|
+| 1 | `request` の文字を、子への user の質問（`Content`）にする | 271〜282 行 |
+| 2 | 子のための `Runner` を作る。しまう係は新しい `InMemorySessionService`。`appName` は親のもの（無ければ子の名前） | 284〜304 行 |
+| 3 | 親の `state` を写して、子のセッションを作る。`temp:`・`_adk`・ADK の中だけのキーは写さない | 309〜320 行 |
+| 4 | `runner.runAsync` で子を回す。出来事を受け取るたびに、`stateDelta` を親の `toolContext.state` に写し（`temp:` は除く）、中身のある最後の発言を覚える | 328〜356 行 |
+| 5 | 最後の発言の文章の `Part` を改行でつないで返す（考え `thought` の `Part` は外す） | 358〜388 行 |
+
+返した文字は、`executeSingleFunctionCall` が `{ result: … }` に直して（本物の `normalizeCallbackResponse`。functions.ts 424〜437 行）、関数の結果の出来事になります。
+子の会話（質問・子のモデルの返事・子の道具の呼び出し）は、使い捨てのセッションにしか入らず、親のセッションには残りません。
+子も、親の会話を読みません。子に届く依頼の `contents` は、`request` の文字 1 つだけです（呼ぶたびに新しいセッションなので、前の呼び出しも覚えていません）。
+親に戻るのは、答えの文字と、`state` の変更だけです。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/tools/agent_tool.ts` | `AgentTool`（`_getDeclaration`・`runAsync`）・`AgentToolConfig`・`isAgentTool` | `core/src/tools/agent_tool.ts` 95〜144・189〜390 行 |
+| `src/sessions/internal_state.ts` | `INTERNAL_STATE_PREFIX`・`isInternalStateKey`・`publicState` | `core/src/sessions/internal_state.ts` 21〜52・164〜166・253〜266 行 |
+| `src/genai_types.ts` | `Part.thought` | `@google/genai` の `Part` |
+| `examples/ep16.ts` | 実行例（`npm run ep16 -- declare`・`call`・`state`・`claude`。`claude` だけが claude を 3 回くらい起動する） | — |
+| `test/ep16_agent_tool.test.ts` | 上の動きのテスト 22 個（`claude` は呼ばない。確かめる中身は、本物のテスト `core/test/tools/agent_tool_test.ts` の同じ名前の場合に合わせた） | — |
+
+本物との違い:
+
+- 包んだエージェントの `inputSchema`・`outputSchema`（引数を JSON の文字にして渡し、答えを JSON として確かめて返す。本物の 61〜90・221〜228・267〜270・362〜378 行）は作っていません。mini-adk の `LlmAgent` に、まだその項目が無いためです。
+- 子の `Runner` に渡す係のうち、ファイル（`ForwardingArtifactService`）・記憶・認証・プラグイン（`includePlugins`）・キャッシュの設定（`resolveChildContextCacheConfig`）は、mini-adk に無いので渡していません。
+- 検索の根拠を `state` に写す `propagateGroundingMetadata` と、Vertex AI のときに宣言へ返り値の形（`response`）を足す分かれ道（245〜250 行）はありません。
+- `skipSummarization` は、本物と同じく受け取って持つだけで、`toolContext.actions` には書きません（本物の 259〜265 行の注。書くと、親の関数の結果の出来事が最後の答えに見え、親のループが止まってしまうため）。
+- 子の流れを閉じる包み `Aclosing` の代わりに、`for await` を使います（途中で `return` すると、`return()` が呼ばれて閉じます）。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -670,6 +713,7 @@ $ npm run ep12 -- boxes     # 第 12 回の実行例（2 段の箱。reuse・sto
 $ npm run ep13 -- order     # 第 13 回の実行例（コールバック。before・rewrite・list・throw・history も claude を呼ばない。claude は 2 回くらい起動する）
 $ npm run ep14 -- transfer  # 第 14 回の実行例（サブエージェントと transfer_to_agent。tree・request・next も claude を呼ばない。claude は 4 回くらい起動する）
 $ npm run ep15 -- loop      # 第 15 回の実行例（順に・同時に・繰り返し。seq・parallel・time・max も claude を呼ばない。claude は 4〜8 回起動する）
+$ npm run ep16 -- call      # 第 16 回の実行例（エージェントを道具にする。declare・state も claude を呼ばない。claude は 3 回くらい起動する）
 ```
 
 ## 作り
@@ -680,7 +724,7 @@ $ npm run ep15 -- loop      # 第 15 回の実行例（順に・同時に・繰�
   （tsconfig.json の `allowImportingTsExtensions`）。
 - `src/index.ts` … 入口。回が進むごとに、ここから部品を出す。
 - `src/models/` … モデルの口（`BaseLlm`）と、渡すもの・返るもの。偽物のモデル（`ScriptedLlm`）と、`claude` コマンドを呼ぶモデル（`ClaudeCliLlm`）。
-- `src/tools/` … 道具の土台（`BaseTool`）と、関数を道具にする `FunctionTool`。繰り返しを止める `exit_loop`（第 15 回から）。
+- `src/tools/` … 道具の土台（`BaseTool`）と、関数を道具にする `FunctionTool`。繰り返しを止める `exit_loop`（第 15 回から）。エージェントを道具にする `AgentTool`（第 16 回から）。
 - `src/agents/` … エージェント（`LlmAgent`）と、道具を動かす `handleFunctionCallsAsync`（第 7 回から）。エージェントの土台 `BaseAgent` と、移す係（第 14 回から）。子を順に・同時に・繰り返し回す `SequentialAgent`・`ParallelAgent`・`LoopAgent`（第 15 回から）。
 - `src/events/` … 出来事（`Event`）と、それを読む関数（第 7 回から）。出来事に付く「したこと」（`EventActions`。第 8 回から）。
 - `src/sessions/` … 会話の入れ物（`Session`）と、それをしまう係（`InMemorySessionService`。第 9 回から）。状態を読み書きする `State`（第 11 回から）。

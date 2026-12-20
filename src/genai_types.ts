@@ -23,6 +23,8 @@ export interface Part {
   text?: string;
   functionCall?: FunctionCall;
   functionResponse?: FunctionResponse;
+  /** 第 16 回: モデルの考えの途中（答えではない）なら true。AgentTool は、子の答えをまとめるときに外す */
+  thought?: boolean;
 }
 
 /** 発言 1 つ。role は誰の発言か（'user' か 'model'）、parts はその中身 */

@@ -126,3 +126,8 @@ export { LoopAgent, isLoopAgent } from './agents/loop_agent.ts';
 export type { LoopAgentConfig } from './agents/loop_agent.ts';
 export { EXIT_LOOP, ExitLoopTool } from './tools/exit_loop_tool.ts';
 export { isSegmentPrefix } from './utils/branch_trie.ts';
+
+// 第 16 回: AgentTool（エージェントを道具にする。新しい Runner と使い捨てのセッションで回し、最後の発言の文章を返す）
+export { AgentTool, isAgentTool } from './tools/agent_tool.ts';
+export type { AgentToolConfig } from './tools/agent_tool.ts';
+export { INTERNAL_STATE_PREFIX, isInternalStateKey, publicState } from './sessions/internal_state.ts';
