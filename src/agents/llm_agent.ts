@@ -35,11 +35,17 @@
 //
 // 第 15 回: 出来事に、箱の枝（branch）を付ける（modelResponseEvent。本物の 2615〜2619 行）。
 // 依頼の contents は、今の枝から見える出来事だけで組み直す（本物の content_request_processor.ts 171〜179 行の invocationContext.branch）。
+//
+// 第 17 回: ストリーミング。callLlmAsync が runConfig.streamingMode を見て、SSE なら stream = true でモデルを呼ぶ（本物の 3204〜3210 行）。
+// モデルが返す細切れ（partial: true）も、1 つずつ出来事にして流す。partial の出来事は:
+//   - 同じ返事の細切れどうし、id が同じ。partial でない出来事を流したら、次のために id を作り直す（runOneStepAsync。本物の 2752〜2757 行）
+//   - 関数呼び出しがあっても、道具を動かさない（postprocess。本物の 2859〜2863 行）
+//   - 最後の答えにならない（isFinalResponse）。流れが partial のまま終わったら、警告してループを止める（runAsyncImpl。本物の 1750〜1753 行）
 import type { Content } from '../genai_types.ts';
 import { BaseAgent } from './base_agent.ts';
 import type { BaseAgentConfig } from './base_agent.ts';
 import { handleFunctionCallsAsync } from './functions.ts';
-import { createEvent, getFunctionCalls, isFinalResponse, populateClientFunctionCallId } from '../events/event.ts';
+import { createEvent, createNewEventId, getFunctionCalls, isFinalResponse, populateClientFunctionCallId } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
 import type { BaseLlm } from '../models/base_llm.ts';
 import { appendInstructions } from '../models/llm_request.ts';
@@ -52,7 +58,7 @@ import { AGENT_TRANSFER_LLM_REQUEST_PROCESSOR, getTransferTargets } from './proc
 import { getContents } from './processors/content_processor_utils.ts';
 import { processAgentInstruction } from './processors/instructions_llm_request_processor.ts';
 import type { ReadonlyContext } from './readonly_context.ts';
-import { createRunConfig } from './run_config.ts';
+import { StreamingMode, createRunConfig } from './run_config.ts';
 import type { RunConfig } from './run_config.ts';
 import { defineStateProperty } from '../sessions/internal_state.ts';
 import { createSession } from '../sessions/session.ts';
@@ -250,7 +256,8 @@ export class LlmAgent extends BaseAgent {
       abortSignal: params.abortSignal,
     });
     for await (const event of this.runAsync(context)) {
-      if (!session) {
+      // 第 17 回: 細切れは足さない（Runner の processAndAppendEvent と同じ）
+      if (!session && !event.partial) {
         context.session.events.push(event);
       }
       yield event;
@@ -285,6 +292,12 @@ export class LlmAgent extends BaseAgent {
 
       // 移したなら、相手がもう答えている。自分はモデルを呼び直さない
       if (stepTransferred || isFinalResponse(lastEvent)) {
+        break;
+      }
+
+      // 第 17 回: 細切れのまま終わった（束ねた返事が来なかった）。モデルを呼び直さずに止める
+      if (lastEvent.partial) {
+        console.warn('The last event is partial, which is not expected.');
         break;
       }
     }
@@ -345,6 +358,10 @@ export class LlmAgent extends BaseAgent {
           llmResponse,
           modelResponseEvent,
         )) {
+          // 第 17 回: 1 つの返事の細切れは、同じ id。partial でない出来事の後で、次の返事のために id を作り直す
+          if (!event.partial) {
+            modelResponseEvent.id = createNewEventId();
+          }
           yield event;
         }
       }
@@ -383,6 +400,11 @@ export class LlmAgent extends BaseAgent {
     yield mergedEvent;
 
     if (getFunctionCalls(mergedEvent).length === 0) {
+      return;
+    }
+
+    // 第 17 回: 細切れはセッションに足されず、最後の出来事が同じ関数呼び出しを繰り返すので、道具を動かすのは最後の出来事だけ
+    if (mergedEvent.partial) {
       return;
     }
 
@@ -465,7 +487,12 @@ export class LlmAgent extends BaseAgent {
 
     invocationContext.incrementLlmCallCount();
 
-    for await (const llmResponse of this.model.generateContentAsync(llmRequest, false, invocationContext.abortSignal)) {
+    // 第 17 回: SSE なら、細切れで返してもらう（stream = true）
+    for await (const llmResponse of this.model.generateContentAsync(
+      llmRequest,
+      /* stream= */ invocationContext.runConfig?.streamingMode === StreamingMode.SSE,
+      invocationContext.abortSignal,
+    )) {
       if (invocationContext.abortSignal?.aborted) {
         return;
       }

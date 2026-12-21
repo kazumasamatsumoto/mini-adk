@@ -25,7 +25,8 @@
     "ep13": "node examples/ep13.ts",
     "ep14": "node examples/ep14.ts",
     "ep15": "node examples/ep15.ts",
-    "ep16": "node examples/ep16.ts"
+    "ep16": "node examples/ep16.ts",
+    "ep17": "node examples/ep17.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"

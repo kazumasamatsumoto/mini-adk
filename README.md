@@ -38,6 +38,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep14` | 第 14 回 サブエージェントと transfer_to_agent | `BaseAgent`（`name`・`description`・`parentAgent`・`subAgents`・`rootAgent`・`findAgent`・`findSubAgent`・`validateAgentName`。`runAsync` と `createInvocationContext` を `LlmAgent` から移した）・`LlmAgent` の `disallowTransferToParent`・`disallowTransferToPeers`・`isLlmAgent`・`getTransferTargets`・`buildTransferTool`・`AgentTransferLlmRequestProcessor`・`handleFunctionCallsPostprocess` と `getAgentByName`・`runAsyncImpl` の `stepTransferred`・`getContents` の `agentName`（ほかのエージェントの発言を「For context:」に）・`Runner` の `determineAgentForResumption` と `isRoutableLlmAgent` |
 | `ep15` | 第 15 回 SequentialAgent・ParallelAgent・LoopAgent | モデルを持たない 3 つのエージェント `SequentialAgent`（順に）・`ParallelAgent`（同時に。`createBranchAbort`・`createBranchCtxForSubAgent`・`mergeAgentRuns`）・`LoopAgent`（繰り返し。`maxIterations`）・止める道具 `ExitLoopTool` と `EXIT_LOOP`・`InvocationContext.branch` と、出来事の `branch`・`getContents` の枝の絞り込み（`isSegmentPrefix`） |
 | `ep16` | 第 16 回 AgentTool | エージェントを道具にする `AgentTool`（宣言の名前と説明は包んだエージェントのもの、引数は `request` の文字 1 つ。`runAsync` が新しい `Runner` と `InMemorySessionService` で使い捨てのセッションを作って子を回し、最後の発言の文章を返す）・`isAgentTool`・`AgentToolConfig`・`isInternalStateKey`・`publicState`・`INTERNAL_STATE_PREFIX`・`Part.thought` |
+| `ep17` | 第 17 回 ストリーミング | 返事の届け方 `StreamingMode`（`NONE`・`SSE`・`BIDI`）と `RunConfig.streamingMode`・`LlmResponse.partial`（出来事にも載る）・`SSE` なら `stream = true` でモデルを呼ぶ `callLlmAsync`・partial の出来事を足さない `appendEvent` と `processAndAppendEvent`・partial を最後の答えにしない `isFinalResponse`・partial の関数呼び出しを動かさない `postprocess`・細切れを束ねる `StreamingResponseAggregator`・`ClaudeCliLlm` の stream の枝（`buildClaudeStreamArgs`・`streamCommand`・`parseClaudeStreamLine`・`toStreamResponse`） |
 
 続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
 
@@ -691,6 +692,57 @@ mini-adk にはまだ `Runner` が無いので（第 10 回）、実行例 `exam
 - `skipSummarization` は、本物と同じく受け取って持つだけで、`toolContext.actions` には書きません（本物の 259〜265 行の注。書くと、親の関数の結果の出来事が最後の答えに見え、親のループが止まってしまうため）。
 - 子の流れを閉じる包み `Aclosing` の代わりに、`for await` を使います（途中で `return` すると、`return()` が呼ばれて閉じます）。
 
+### 第 17 回 ストリーミング（`ep17`）
+
+モデルの返事を、できあがるのを待たずに、細切れ（partial）で受け取れるようにしました。
+本物では、1 回の実行の設定 `RunConfig` の `streamingMode` で決めます（`core/src/agents/run_config.ts` 23〜37・77 行）。
+既定は `StreamingMode.NONE`（返事を 1 つの出来事で届ける）で、`StreamingMode.SSE` にすると、細切れの出来事（`partial: true`）が順に流れ、
+最後に全部の文章の出来事（`partial: false`）が来ます。`StreamingMode.BIDI` は `createRunConfig` が断ります（335〜341 行。声の会話は `Runner.runLive` の受け持ち）。
+
+呼ぶ側と呼ばれる側の順:
+
+| 順 | すること | 本物（adk-js/core/src/） | mini-adk |
+|---|---|---|---|
+| 1 | `callLlmAsync` が `streamingMode === SSE` を `stream` にして、モデルの `generateContentAsync` を呼ぶ | `agents/llm_agent.ts` 3204〜3210 行 | `src/agents/llm_agent.ts` 491〜495 行 |
+| 2 | モデルが `stream` を見て、細切れを `yield` する。束ねる係に通し、最後に束ねた返事を `yield` | `models/google_llm.ts` 306〜329 行（`generateContentStream` → `aggregator.processResponse` → `aggregator.close()`）と `utils/streaming_utils.ts` の `GeminiStreamingResponseAggregator`（374〜522 行） | `src/models/claude_cli_llm.ts` の stream の枝（467〜487 行）と `src/utils/streaming_utils.ts` の `StreamingResponseAggregator` |
+| 3 | 返事を出来事にする。partial の関数呼び出しは動かさない | `agents/llm_agent.ts` の `postprocess`（2859〜2863 行） | `src/agents/llm_agent.ts` 407〜409 行 |
+| 4 | partial でない出来事の後だけ、次の返事のために出来事の id を作り直す（1 つの返事の細切れと、束ねた出来事は同じ id） | `agents/llm_agent.ts` の `runOneStepAsync`（2752〜2757 行） | `src/agents/llm_agent.ts` 362〜364 行 |
+| 5 | partial は最後の答えではない。流れが partial のまま終わったら、警告してループを止める | `events/event.ts` の `isFinalResponse`（204 行）、`agents/llm_agent.ts` の `runAsyncImpl`（1750〜1753 行） | `src/events/event.ts` 82 行、`src/agents/llm_agent.ts` 299〜302 行 |
+| 6 | partial の出来事は、セッションに足さずに `yield` だけする | `runner/runner.ts` の `processAndAppendEvent`（1212〜1220 行）、`sessions/base_session_service.ts` の `appendEvent`（171〜173 行） | `src/runner/runner.ts` 219 行、`src/sessions/base_session_service.ts` 81〜83 行 |
+
+細切れは、画面に早く出すためだけのものです。セッションに残るのは束ねた出来事だけなので、次の依頼の `contents` にも、束ねた文章だけが入ります。
+
+`ClaudeCliLlm` の stream の枝は、`claude` を `--output-format stream-json --verbose --include-partial-messages` で起動し（`buildClaudeStreamArgs`）、
+標準出力を 1 行ずつ読み（`streamCommand`）、1 行の JSON（`parseClaudeStreamLine`）の `text_delta` を文章の細切れに直して（`toStreamResponse`）、束ねる係に通します。
+最後の `result` の行の使用量は、束ねた返事に入ります。
+関数の宣言がある依頼は、`stream` が `true` でも細切れにしません（これまでの `--output-format json` の 1 回の返事）。
+`--json-schema` を付けると、`claude` が流す細切れは返事の JSON の書きかけ（`input_json_delta`）になり、文章として読めないためです（`npm run ep17 -- raw` で確かめた。claude 2.1.347）。
+
+`npm run ep17 -- claude` で、同じ質問を `SSE` と `NONE` で 1 回ずつ聞いた結果（手元の Mac・claude 2.1.347・haiku。動かすたびに変わります）: `SSE` は、はじめの細切れが 1.09 秒で届き、
+partial の出来事が 42 個流れたあと、2.78 秒で束ねた出来事が来ました（partial の文章をつなぐと、束ねた文章と同じ）。`NONE` は、起動から 4.70 秒後に 1 つの出来事が来ました。
+セッションに残ったのは、どちらも user と poet の 2 個です。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/agents/run_config.ts` | `StreamingMode`・`RunConfig.streamingMode`・`createRunConfig` の既定と `validateStreamingMode` | `core/src/agents/run_config.ts` 23〜37・77・292〜341 行 |
+| `src/models/llm_response.ts` | `partial` | `core/src/models/llm_response.ts` 48 行 |
+| `src/utils/streaming_utils.ts` | `StreamingResponseAggregator`（`processResponse`・`close`）・`isEmptyContentPart` | `core/src/utils/streaming_utils.ts` の `GeminiStreamingResponseAggregator`（374〜522 行）と `NonProgressiveStrategy`（252〜335 行）・`isEmptyContentPart`（527〜537 行） |
+| `src/models/claude_cli_llm.ts` | stream の枝・`buildClaudeStreamArgs`・`StreamCommand` と `streamCommand`・`ClaudeStreamMessage`・`parseClaudeStreamLine`・`toStreamResponse` | `core/src/models/google_llm.ts` 306〜329 行 |
+| `src/agents/llm_agent.ts`・`src/events/event.ts`・`src/runner/runner.ts`・`src/sessions/base_session_service.ts` | 上の表の 1・3〜6 | 上の表 |
+| `src/models/scripted_llm.ts` | 台本の 1 つを配列にできる（1 回の呼び出しで細切れを順に返す）・受け取った `stream` を残す `streams` | 本物のテストの `CountingMockLlm`（`core/test/agents/llm_agent_test.ts`） |
+| `examples/ep17.ts` | 実行例（`npm run ep17 -- mode`・`scripted`・`tool`・`raw`・`claude`。`raw` と `claude` が claude を 2 回ずつ起動する） | — |
+| `test/ep17_streaming.test.ts` | 上の動きのテスト 39 個（`claude` は呼ばない。`streamCommand` は node を起動して確かめる。確かめる中身は、本物のテスト `core/test/agents/run_config_test.ts`・`utils/streaming_utils_test.ts`・`agents/llm_agent_test.ts` の同じ名前の場合に合わせた） | — |
+
+本物との違い:
+
+- 本物の `StreamingMode` は TypeScript の `enum` です。mini-adk は node で型を外してそのまま動かす（`enum` は外せない）ので、同じ名前のオブジェクトと型にしました。値と使い方は同じです。
+- 束ねる係は、本物の既定のやり方（`NonProgressiveStrategy`）だけを作りました。関数呼び出しの引数まで細切れで届ける `ProgressiveStrategy`（`PROGRESSIVE_SSE_STREAMING`。既定で off）はありません。
+- `claude` の細切れのうち、読むのは文章（`text_delta`）だけです。考え（`thinking_delta`）は読みません。
+- 本物の `callLlmAsync` は、`SSE` でないときに partial を落とす所を、`supportCfc`（ライブの API を使う道）の枝にだけ持っています（3174〜3180 行）。ふつうの道（3188 行の else から）では落としません。mini-adk も落としません。細切れにするかどうかは、モデルの側が `stream` を見て決めます。
+- 本物と同じく、1 つの返事の細切れと束ねた出来事は、`modelResponseEvent` の `actions` を分け合います（`createEventActions` は浅い写し）。そのため、束ねた出来事に `outputKey` の値を書くと、先に受け取った細切れの出来事の `actions.stateDelta` からも見えます。
+
+作らなかったもの: 声の会話（`BIDI`・`Runner.runLive`・`turnComplete`）、`supportCfc`、`ProgressiveStrategy`、検索の根拠・引用・`finishReason` の束ね方、キャッシュの設定。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -714,6 +766,7 @@ $ npm run ep13 -- order     # 第 13 回の実行例（コールバック。befo
 $ npm run ep14 -- transfer  # 第 14 回の実行例（サブエージェントと transfer_to_agent。tree・request・next も claude を呼ばない。claude は 4 回くらい起動する）
 $ npm run ep15 -- loop      # 第 15 回の実行例（順に・同時に・繰り返し。seq・parallel・time・max も claude を呼ばない。claude は 4〜8 回起動する）
 $ npm run ep16 -- call      # 第 16 回の実行例（エージェントを道具にする。declare・state も claude を呼ばない。claude は 3 回くらい起動する）
+$ npm run ep17 -- scripted  # 第 17 回の実行例（ストリーミング。mode・tool も claude を呼ばない。raw・claude は 2 回ずつ起動する）
 ```
 
 ## 作り
@@ -728,7 +781,7 @@ $ npm run ep16 -- call      # 第 16 回の実行例（エージェントを道�
 - `src/agents/` … エージェント（`LlmAgent`）と、道具を動かす `handleFunctionCallsAsync`（第 7 回から）。エージェントの土台 `BaseAgent` と、移す係（第 14 回から）。子を順に・同時に・繰り返し回す `SequentialAgent`・`ParallelAgent`・`LoopAgent`（第 15 回から）。
 - `src/events/` … 出来事（`Event`）と、それを読む関数（第 7 回から）。出来事に付く「したこと」（`EventActions`。第 8 回から）。
 - `src/sessions/` … 会話の入れ物（`Session`）と、それをしまう係（`InMemorySessionService`。第 9 回から）。状態を読み書きする `State`（第 11 回から）。
-- `src/utils/` … 小さな道具の関数（枝を比べる `isSegmentPrefix`。第 15 回から）。
+- `src/utils/` … 小さな道具の関数（枝を比べる `isSegmentPrefix`。第 15 回から。細切れを束ねる `StreamingResponseAggregator`。第 17 回から）。
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
 - `examples/` … 回ごとの実行例。

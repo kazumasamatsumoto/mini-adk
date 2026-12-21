@@ -6,9 +6,10 @@
 // 出来事から temp: を外し（trimTempDeltaState。253〜271 行）、残りを state に書いて出来事を足す（commitEventToSession）。
 // app:・user:・セッションの 3 つの状態を 1 つにする mergeStates（300〜316 行）も足した。
 //
-// 本物との違い: 本物の appendEvent は、ストリーミングの途中の出来事（partial）を足さずに返し（171〜173 行）、
-// 書き込みの順を確かめて（shouldApplyDeltaWrite）、新しい値を古い stateDelta で巻き戻さない。
-// mini-adk の出来事にはまだ partial が無く（第 17 回）、書き込みの順の印も無い。listSessions は作っていない。
+// 第 17 回: appendEvent は、ストリーミングの途中の出来事（partial）を足さずに、そのまま返す（本物の 171〜173 行）。
+//
+// 本物との違い: 本物の appendEvent は、書き込みの順を確かめて（shouldApplyDeltaWrite）、新しい値を古い stateDelta で巻き戻さない。
+// mini-adk には書き込みの順の印が無い。listSessions は作っていない。
 import type { Event } from '../events/event.ts';
 import { defineStateProperty } from './internal_state.ts';
 import type { CompositeSessionKey, Session } from './session.ts';
@@ -76,6 +77,11 @@ export abstract class BaseSessionService {
 
   /** 渡されたセッションに、出来事を 1 つ足し、その stateDelta を state に移す。足した出来事を返す */
   async appendEvent({ session, event }: AppendEventRequest): Promise<Event> {
+    // 第 17 回: 細切れは足さない（state にも触れない）
+    if (event.partial) {
+      return event;
+    }
+
     // temp: は、出来事から外す前に state に書く。同じ実行の間は、渡された session から読めるように
     this.applyTempState({ session, event });
     event = trimTempDeltaState(event);

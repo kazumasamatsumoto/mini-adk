@@ -131,3 +131,14 @@ export { isSegmentPrefix } from './utils/branch_trie.ts';
 export { AgentTool, isAgentTool } from './tools/agent_tool.ts';
 export type { AgentToolConfig } from './tools/agent_tool.ts';
 export { INTERNAL_STATE_PREFIX, isInternalStateKey, publicState } from './sessions/internal_state.ts';
+
+// 第 17 回: ストリーミング（partial な Event・StreamingMode。細切れを束ねる係と、claude の stream-json を 1 行ずつ読む所）
+export { StreamingMode } from './agents/run_config.ts';
+export { StreamingResponseAggregator, isEmptyContentPart } from './utils/streaming_utils.ts';
+export {
+  buildClaudeStreamArgs,
+  parseClaudeStreamLine,
+  streamCommand,
+  toStreamResponse,
+} from './models/claude_cli_llm.ts';
+export type { ClaudeStreamArgsParams, ClaudeStreamMessage, StreamCommand } from './models/claude_cli_llm.ts';

@@ -1,5 +1,6 @@
 // 第 7 回: エージェントのループが流す「出来事」と、ループを止めるかを決める isFinalResponse。
 // 第 8 回: 出来事に id・invocationId・actions（EventActions）・timestamp などを足し、作る関数 createEvent を作った。
+// 第 17 回: isFinalResponse が partial（ストリーミングの途中の細切れ）を見る（本物の 204 行の !event.partial）。
 // 本物では adk-js/core/src/events/event.ts の interface Event（76〜159 行）・createEvent（174〜186 行）・
 // isFinalResponse（191〜207 行）・getFunctionCalls（212〜223 行）・populateClientFunctionCallId（237〜243 行）・
 // getFunctionResponses（248〜259 行）・createNewEventId（372〜387 行）。
@@ -64,8 +65,8 @@ export function createEvent(params: CreateEventParams = {}): Event {
 /**
  * これが最後の答えか。
  * 道具が「この出来事で止めてよい」（actions.skipSummarization）と書いたか、長く動く道具を待っているなら、最後の答え。
- * そうでなければ、関数呼び出しも関数の結果も無いとき、最後の答え（ループを止める）。
- * 本物は、ほかに認証の頼み（requestedAuthConfigs）・partial（ストリーミングの途中）・コードの実行結果も見る（191〜207 行）。
+ * そうでなければ、関数呼び出しも関数の結果も無く、partial（ストリーミングの途中の細切れ）でもないとき、最後の答え（ループを止める）。
+ * 本物は、ほかに認証の頼み（requestedAuthConfigs）・コードの実行結果も見る（191〜207 行）。
  */
 export function isFinalResponse(event: Event): boolean {
   if (
@@ -75,7 +76,11 @@ export function isFinalResponse(event: Event): boolean {
     return true;
   }
 
-  return getFunctionCalls(event).length === 0 && getFunctionResponses(event).length === 0;
+  return (
+    getFunctionCalls(event).length === 0 &&
+    getFunctionResponses(event).length === 0 &&
+    !event.partial
+  );
 }
 
 /** 出来事の中の関数呼び出しを、parts の順に全部取り出す */

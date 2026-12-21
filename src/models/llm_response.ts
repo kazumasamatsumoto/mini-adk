@@ -6,7 +6,7 @@ import type { Content, GenerateContentResponseUsageMetadata } from '../genai_typ
  * モデルの返事 1 つ。うまくいけば content が、失敗なら errorCode と errorMessage が入る。
  *
  * 本物にあって、まだ作っていない項目:
- * partial・turnComplete（ストリーミング用）・finishReason など。要る回で足す（usageMetadata は第 6 回で足した）。
+ * turnComplete（声の会話用）・finishReason など（usageMetadata は第 6 回、partial は第 17 回で足した）。
  */
 export interface LlmResponse {
   /** 返事の中身（role は 'model'） */
@@ -20,4 +20,10 @@ export interface LlmResponse {
 
   /** 使用量（第 6 回）。本物では 82 行の usageMetadata */
   usageMetadata?: GenerateContentResponseUsageMetadata;
+
+  /**
+   * 第 17 回: ストリーミングの途中の細切れなら true。本物では 48 行の partial。
+   * partial の出来事は、画面に早く出すためだけのもの。セッションには足さず、最後の答えにも数えない。
+   */
+  partial?: boolean;
 }

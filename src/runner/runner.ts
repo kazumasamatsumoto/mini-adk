@@ -11,6 +11,7 @@
 // 第 12 回: 1 回の実行の箱 InvocationContext を作り（本物の 595〜649・805〜813 行）、質問を足す所・エージェント・出来事を足す所に渡す。
 // 第 14 回: 回すのは、渡されたエージェント（木の根）とは限らない。質問を足したあと、determineAgentForResumption で、
 // 最後に話したエージェントを選ぶ（本物の 826〜832 行 → 1619 行〜）。根の agent は BaseAgent にした。
+// 第 17 回: ストリーミングの途中の出来事（partial）は、セッションに足さずに yield だけする（processAndAppendEvent）。
 import type { BaseAgent } from '../agents/base_agent.ts';
 import { InvocationContext, newInvocationContextId, requireAgent } from '../agents/invocation_context.ts';
 import { isLlmAgent } from '../agents/llm_agent.ts';
@@ -208,17 +209,19 @@ export class Runner {
     });
   }
 
-  /** 出来事をセッションに足し、足した出来事を返す（invocationId が無ければ入れる） */
+  /** 出来事をセッションに足し、足した出来事を返す（invocationId が無ければ入れる）。第 17 回: partial は足さない（本物の 1212〜1220 行） */
   private async processAndAppendEvent(params: {
     invocationContext: InvocationContext;
     event: Event;
   }): Promise<Event> {
     const { invocationContext, event } = params;
     const outputEvent = event.invocationId ? event : { ...event, invocationId: invocationContext.invocationId };
-    await this.sessionService.appendEvent({
-      session: invocationContext.session,
-      event: outputEvent,
-    });
+    if (!outputEvent.partial) {
+      await this.sessionService.appendEvent({
+        session: invocationContext.session,
+        event: outputEvent,
+      });
+    }
     return outputEvent;
   }
 }

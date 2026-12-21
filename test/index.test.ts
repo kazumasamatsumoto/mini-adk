@@ -3,7 +3,7 @@ import * as miniAdk from '../src/index.ts';
 
 // 入口（src/index.ts）から出しているものを確かめる。回が進むごとに、ここに名前が増える。
 // 型（Content・Part・LlmRequest・LlmResponse・RunCommand など）は実行時には残らないので、ここには出てこない。
-test('入口から出しているクラスと関数（第 16 回の時点）', () => {
+test('入口から出しているクラスと関数（第 17 回の時点）', () => {
   expect(Object.keys(miniAdk).sort()).toEqual([
     'AF_FUNCTION_CALL_ID_PREFIX',
     'AGENT_TRANSFER_LLM_REQUEST_PROCESSOR',
@@ -34,9 +34,12 @@ test('入口から出しているクラスと関数（第 16 回の時点）', (
     'SequentialAgent',
     'SessionNotFoundError',
     'State',
+    'StreamingMode',
+    'StreamingResponseAggregator',
     'ToolContext',
     'appendInstructions',
     'buildClaudeArgs',
+    'buildClaudeStreamArgs',
     'buildFunctionCallSchema',
     'buildFunctionSystemInstruction',
     'buildTransferTool',
@@ -60,6 +63,7 @@ test('入口から出しているクラスと関数（第 16 回の時点）', (
     'injectSessionState',
     'isAgentTool',
     'isDefaultEventActions',
+    'isEmptyContentPart',
     'isFinalResponse',
     'isInternalStateKey',
     'isLlmAgent',
@@ -73,13 +77,16 @@ test('入口から出しているクラスと関数（第 16 回の時点）', (
     'mergeStates',
     'newInvocationContextId',
     'parseClaudeResult',
+    'parseClaudeStreamLine',
     'populateClientFunctionCallId',
     'publicState',
     'registerTool',
     'registerToolDeclaration',
     'requireAgent',
+    'streamCommand',
     'toJsonSchema',
     'toLlmResponse',
+    'toStreamResponse',
     'toUsageMetadata',
     'trimTempDeltaState',
     'upsertSessionEvent',
