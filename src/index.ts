@@ -142,3 +142,6 @@ export {
   toStreamResponse,
 } from './models/claude_cli_llm.ts';
 export type { ClaudeStreamArgsParams, ClaudeStreamMessage, StreamCommand } from './models/claude_cli_llm.ts';
+
+// 第 18 回: コマンドラインから動かす（adk run にあたるもの）。コマンドの本体は src/cli_entrypoint.ts → src/cli/（本物でも別のパッケージ @google/adk-devtools なので、ここからは出さない）
+export { isBaseAgent } from './agents/base_agent.ts';

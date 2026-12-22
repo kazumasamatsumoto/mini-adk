@@ -11,6 +11,7 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "adk": "node src/cli_entrypoint.ts",
     "ep02": "node examples/ep02.ts",
     "ep03": "node examples/ep03.ts",
     "ep04": "node examples/ep04.ts",
@@ -26,7 +27,8 @@
     "ep14": "node examples/ep14.ts",
     "ep15": "node examples/ep15.ts",
     "ep16": "node examples/ep16.ts",
-    "ep17": "node examples/ep17.ts"
+    "ep17": "node examples/ep17.ts",
+    "ep18": "node src/cli_entrypoint.ts run examples/ep18_agent.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"

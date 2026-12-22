@@ -22,7 +22,21 @@ export interface BaseAgentConfig {
   subAgents?: BaseAgent[];
 }
 
+// 第 18 回: エージェントの目印（本物の 71〜85 行）。どのファイルから読み込んだものでも、同じ記号で見分けられる
+const BASE_AGENT_SIGNATURE_SYMBOL = Symbol.for('google.adk.baseAgent');
+
+/** エージェントか。ファイルから読み込んだものを、AgentFile が見分けるのに使う */
+export function isBaseAgent(obj: unknown): obj is BaseAgent {
+  return (
+    typeof obj === 'object' &&
+    obj !== null &&
+    BASE_AGENT_SIGNATURE_SYMBOL in obj &&
+    obj[BASE_AGENT_SIGNATURE_SYMBOL] === true
+  );
+}
+
 export abstract class BaseAgent {
+  readonly [BASE_AGENT_SIGNATURE_SYMBOL] = true;
   readonly name: string;
   /** 何の係か。省けば空の文字列（本物は BaseNode が '' にする） */
   readonly description: string;

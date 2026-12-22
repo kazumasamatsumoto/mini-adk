@@ -3,3 +3,6 @@ dist/
 .DS_Store
 # 秘密情報は置かない
 .env*
+
+# 第 18 回: adk run --save_session が書く会話
+*.session.json

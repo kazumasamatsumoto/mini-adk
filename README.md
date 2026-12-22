@@ -39,6 +39,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep15` | 第 15 回 SequentialAgent・ParallelAgent・LoopAgent | モデルを持たない 3 つのエージェント `SequentialAgent`（順に）・`ParallelAgent`（同時に。`createBranchAbort`・`createBranchCtxForSubAgent`・`mergeAgentRuns`）・`LoopAgent`（繰り返し。`maxIterations`）・止める道具 `ExitLoopTool` と `EXIT_LOOP`・`InvocationContext.branch` と、出来事の `branch`・`getContents` の枝の絞り込み（`isSegmentPrefix`） |
 | `ep16` | 第 16 回 AgentTool | エージェントを道具にする `AgentTool`（宣言の名前と説明は包んだエージェントのもの、引数は `request` の文字 1 つ。`runAsync` が新しい `Runner` と `InMemorySessionService` で使い捨てのセッションを作って子を回し、最後の発言の文章を返す）・`isAgentTool`・`AgentToolConfig`・`isInternalStateKey`・`publicState`・`INTERNAL_STATE_PREFIX`・`Part.thought` |
 | `ep17` | 第 17 回 ストリーミング | 返事の届け方 `StreamingMode`（`NONE`・`SSE`・`BIDI`）と `RunConfig.streamingMode`・`LlmResponse.partial`（出来事にも載る）・`SSE` なら `stream = true` でモデルを呼ぶ `callLlmAsync`・partial の出来事を足さない `appendEvent` と `processAndAppendEvent`・partial を最後の答えにしない `isFinalResponse`・partial の関数呼び出しを動かさない `postprocess`・細切れを束ねる `StreamingResponseAggregator`・`ClaudeCliLlm` の stream の枝（`buildClaudeStreamArgs`・`streamCommand`・`parseClaudeStreamLine`・`toStreamResponse`） |
+| `ep18` | 第 18 回 コマンドラインから動かす | `run` コマンド（`npm run adk -- run <エージェントのファイル>`）。入口 `src/cli_entrypoint.ts` → 引数を読む `createProgram` → `runAgent`・ファイルからエージェントを取り出す `AgentFile.load` と `isBaseAgent`・1 行ずつ聞く `runInteractively` と `getUserInput`・答えを書く `printEvent`・質問をファイルで渡す `--replay`・会話を残す `--save_session` と `--session_id`・続ける `--resume` |
 
 続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
 
@@ -743,6 +744,64 @@ partial の出来事が 42 個流れたあと、2.78 秒で束ねた出来事が
 
 作らなかったもの: 声の会話（`BIDI`・`Runner.runLive`・`turnComplete`）、`supportCfc`、`ProgressiveStrategy`、検索の根拠・引用・`finishReason` の束ね方、キャッシュの設定。
 
+### 第 18 回 コマンドラインから動かす（`ep18`）
+
+エージェントのファイルの場所を渡すだけで、端末から会話できるコマンド `run` を作りました（本物の `adk run` にあたるもの。
+本物は、`@google/adk` とは別のパッケージ `@google/adk-devtools`、つまり adk-js の `dev/` にあります）。
+
+```console
+$ npm run --silent adk -- run examples/ep18_scripted_agent.ts
+Running agent poet, type exit to exit.
+[user]: 秋の季語は？
+[poet]: 秋なら、月見や紅葉があります。
+[user]: exit
+```
+
+エージェントのファイルには、`Runner` も `Session` も書きません。`rootAgent` という名前で、エージェントを 1 つ出す（`export`）だけです。残りはコマンドがします。
+
+| 順 | すること | 本物（adk-js/dev/src/） | mini-adk |
+|---|---|---|---|
+| 1 | 打った文字を、コマンドの表に渡す | `cli_entrypoint.ts` 9〜10 行 | `src/cli_entrypoint.ts` |
+| 2 | 引数を読んで `runAgent` を呼ぶ | `cli/cli.ts` の `createProgram`（`run` は 1107〜1172 行。呼ぶのは 1148 行） | `src/cli/cli.ts` |
+| 3 | ファイルを読み込み、出したものの中からエージェントを探す | `utils/agent_loader.ts` の `AgentFile.load`（219〜431 行。読み込むのは 334 行、`rootAgent` を探すのは 393〜409 行） | `src/utils/agent_loader.ts` |
+| 4 | セッションを 1 つ作る（`appName` はエージェントの名前、`userId` は `test_user`） | `cli/cli_run.ts` の `runAgent`（678〜681 行） | `src/cli/cli_run.ts` |
+| 5 | `Runner` を作り、1 行聞く → `runner.runAsync` → 出来事を書く、を繰り返す | 同じファイルの `runInteractively`（441〜528 行） | 同じファイルの同じ名前 |
+
+会話が続くのは、`while` の外でセッションを 1 つだけ作り、同じ `sessionId` を毎回渡すからです。
+
+`printEvent`（本物の 126〜158 行）が書くのは、文章だけです。関数呼び出しと関数の結果の出来事には文章が無いので、画面に出ません。
+モデルの失敗（`errorCode` のある出来事）は標準エラーに書き、終了コードを 1 にします。会話は続きます。
+`runAsync` が投げたときも、その質問だけを失敗にして、次の質問を待ちます。
+
+| 引数（名前は本物と同じ） | すること |
+|---|---|
+| `--replay <file>` | `{ "state": {…}, "queries": ["…"] }` のファイルを読み、`state` を入れたセッションで、質問を順に聞いて終わる |
+| `--save_session` | 終わるときに、会話を `<id>.session.json` に書く（エージェントのファイルの隣） |
+| `--session_id <id>` | 上の `<id>`。無ければ、終わるときに聞く |
+| `--resume <file>` | 残した会話の出来事を、新しいセッションに 1 つずつ足して書き直し、続きを聞く |
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/cli_entrypoint.ts` | 入口 | `dev/src/cli_entrypoint.ts` |
+| `src/cli/cli.ts` | `createProgram` | `dev/src/cli/cli.ts` 893・1107〜1172 行 |
+| `src/cli/cli_run.ts` | `runAgent`・`runInteractively`・`runFromInputFile`・`getUserInput`・`printEvent` | `dev/src/cli/cli_run.ts` 126〜224・336〜528・551〜731 行 |
+| `src/utils/agent_loader.ts` | `AgentFile` | `dev/src/utils/agent_loader.ts` 198〜431 行 |
+| `src/utils/file_utils.ts` | `getAbsolutePath`・`loadFileData`・`saveToFile` | `dev/src/utils/file_utils.ts` 20〜22・89〜145 行 |
+| `src/agents/base_agent.ts` の `isBaseAgent` | エージェントの目印（`Symbol.for('google.adk.baseAgent')`）で見分ける | `core/src/agents/base_agent.ts` 71〜85・105 行 |
+| `examples/ep18_scripted_agent.ts`・`examples/ep18_agent.ts`・`examples/ep18_replay.json` | 実行例のエージェント（台本・`claude`）と、質問のファイル | — |
+| `test/ep18_cli_run.test.ts` | 上の動きのテスト 27 個（`claude` は呼ばない。node で本当にコマンドを起動し、標準入力に文字を流し込んで確かめる） | — |
+
+本物との違い:
+
+- 本物は、エージェントのファイルを esbuild で 1 つの JavaScript にまとめてから読み込みます（`agent_loader.ts` 240〜324 行）。mini-adk は、Node.js が TypeScript の型を外してそのまま読めるので、まとめません。
+- 本物は `App` と `Workflow` のファイルも受け取り、`root_agent` などの別の綴りも探します。
+- 本物は、エージェントの隣の `.env` を読み（`loadDotenvForAgent`）、ファイル・記憶・認証の係も `Runner` に渡します。mini-adk にはありません。
+- 行の待ち方。mini-adk は、`readline` の行の流れ（`asyncIterator`）から取ります。先に届いた行は順番を待ち、入力が終わったら `exit` と同じに扱います。本物は `rl.question` で 1 行ずつ聞きます。
+- 残した会話を読むとき、本物は、危ない名前のキー（`__proto__` など）を外し、出来事に「戻したもの」という印を付けます（`sanitizeRestoredEvent`・`markRestored`）。mini-adk は、`state` から ADK の中だけのキーを外すだけです。
+- 引数は、本物は commander、mini-adk は `node:util` の `parseArgs` で読みます。綴りは下線の形（`--save_session`）だけです。
+
+作らなかったもの: `adk web`・`adk api_server`・`adk create`・`adk eval`・`adk deploy`、`--reload_agents`（ファイルを直したら読み直す）、人の答えを待つ出来事の見せ方。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -767,6 +826,7 @@ $ npm run ep14 -- transfer  # 第 14 回の実行例（サブエージェント�
 $ npm run ep15 -- loop      # 第 15 回の実行例（順に・同時に・繰り返し。seq・parallel・time・max も claude を呼ばない。claude は 4〜8 回起動する）
 $ npm run ep16 -- call      # 第 16 回の実行例（エージェントを道具にする。declare・state も claude を呼ばない。claude は 3 回くらい起動する）
 $ npm run ep17 -- scripted  # 第 17 回の実行例（ストリーミング。mode・tool も claude を呼ばない。raw・claude は 2 回ずつ起動する）
+$ npm run adk -- run examples/ep18_scripted_agent.ts  # 第 18 回（コマンドから会話する。claude を呼ばない。npm run ep18 は claude のエージェントで、1 行聞くたびに 1〜2 回起動する）
 ```
 
 ## 作り
@@ -781,8 +841,9 @@ $ npm run ep17 -- scripted  # 第 17 回の実行例（ストリーミング。m
 - `src/agents/` … エージェント（`LlmAgent`）と、道具を動かす `handleFunctionCallsAsync`（第 7 回から）。エージェントの土台 `BaseAgent` と、移す係（第 14 回から）。子を順に・同時に・繰り返し回す `SequentialAgent`・`ParallelAgent`・`LoopAgent`（第 15 回から）。
 - `src/events/` … 出来事（`Event`）と、それを読む関数（第 7 回から）。出来事に付く「したこと」（`EventActions`。第 8 回から）。
 - `src/sessions/` … 会話の入れ物（`Session`）と、それをしまう係（`InMemorySessionService`。第 9 回から）。状態を読み書きする `State`（第 11 回から）。
-- `src/utils/` … 小さな道具の関数（枝を比べる `isSegmentPrefix`。第 15 回から。細切れを束ねる `StreamingResponseAggregator`。第 17 回から）。
+- `src/utils/` … 小さな道具の関数（枝を比べる `isSegmentPrefix`。第 15 回から。細切れを束ねる `StreamingResponseAggregator`。第 17 回から。エージェントのファイルを読む `AgentFile` と、ファイルの読み書き。第 18 回から）。
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
+- `src/cli_entrypoint.ts` と `src/cli/` … 端末から動かす `run` コマンド（第 18 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
 - `examples/` … 回ごとの実行例。
 - `test/` … 回ごとのテスト。
