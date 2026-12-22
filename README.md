@@ -40,8 +40,9 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep16` | 第 16 回 AgentTool | エージェントを道具にする `AgentTool`（宣言の名前と説明は包んだエージェントのもの、引数は `request` の文字 1 つ。`runAsync` が新しい `Runner` と `InMemorySessionService` で使い捨てのセッションを作って子を回し、最後の発言の文章を返す）・`isAgentTool`・`AgentToolConfig`・`isInternalStateKey`・`publicState`・`INTERNAL_STATE_PREFIX`・`Part.thought` |
 | `ep17` | 第 17 回 ストリーミング | 返事の届け方 `StreamingMode`（`NONE`・`SSE`・`BIDI`）と `RunConfig.streamingMode`・`LlmResponse.partial`（出来事にも載る）・`SSE` なら `stream = true` でモデルを呼ぶ `callLlmAsync`・partial の出来事を足さない `appendEvent` と `processAndAppendEvent`・partial を最後の答えにしない `isFinalResponse`・partial の関数呼び出しを動かさない `postprocess`・細切れを束ねる `StreamingResponseAggregator`・`ClaudeCliLlm` の stream の枝（`buildClaudeStreamArgs`・`streamCommand`・`parseClaudeStreamLine`・`toStreamResponse`） |
 | `ep18` | 第 18 回 コマンドラインから動かす | `run` コマンド（`npm run adk -- run <エージェントのファイル>`）。入口 `src/cli_entrypoint.ts` → 引数を読む `createProgram` → `runAgent`・ファイルからエージェントを取り出す `AgentFile.load` と `isBaseAgent`・1 行ずつ聞く `runInteractively` と `getUserInput`・答えを書く `printEvent`・質問をファイルで渡す `--replay`・会話を残す `--save_session` と `--session_id`・続ける `--resume` |
+| `ep19` | 第 19 回 まとめ | 新しい部品は無し（`src/` は `ep18` と同じ）。ここまでの部品だけをつなぐ実行例 `examples/ep19.ts`（1 回の質問が通る道を、入った関数の順に書く `trace`・全部の部品を通す `all`）と、作ったもの・作らなかったものの表 |
 
-続きの予定は、動画のリポジトリ（adk-challenge）の EPISODES.md にあります。
+シリーズはこの 19 回で終わりです。
 
 ## 回ごとの中身
 
@@ -802,6 +803,50 @@ Running agent poet, type exit to exit.
 
 作らなかったもの: `adk web`・`adk api_server`・`adk create`・`adk eval`・`adk deploy`、`--reload_agents`（ファイルを直したら読み直す）、人の答えを待つ出来事の見せ方。
 
+### 第 19 回 まとめ（`ep19`）
+
+新しい部品は足していません。作ったものを本物と比べ、作らなかったものが、作った道のどこに差し込まれるかをまとめました。
+行の番号は、本物が v2.6.0（3e23741）の `core/src`、mini-adk がこのタグのものです。
+
+1 回の質問が通る道は、本物と同じです（`npm run ep19 -- trace` が、入った関数を順に書きます）。
+
+| 順 | すること | 本物（adk-js/core/src/） | mini-adk（src/） |
+|---|---|---|---|
+| 1 | セッションを取り出す | `runner/runner.ts` 433 → `resolveSession` 316〜325 → `getSession` | `runner/runner.ts` 120 → 78〜84 |
+| 2 | 質問を、出来事にしてしまう | `runner/runner.ts` 780 → `appendNewMessageToSession` 651〜704 | `runner/runner.ts` 141 → 190〜210 |
+| 3 | エージェントを回す | `runner/runner.ts` 979・1166 → `agents/base_agent.ts` の `runAsync` 328 → `runAsyncImpl` | `runner/runner.ts` 150 → `agents/base_agent.ts` 62 |
+| 4 | 一歩ずつ繰り返す | `agents/llm_agent.ts` の `runAsyncImpl` 1694〜1754 | `agents/llm_agent.ts` 268〜304 |
+| 5 | モデルを呼ぶ | `agents/llm_agent.ts` の `callLlmAsync` 3205 → `models/google_llm.ts` の `generateContentAsync` 205 | `agents/llm_agent.ts` 491 → `models/*.ts` の `generateContentAsync` |
+| 6 | 返事を出来事にする | `agents/llm_agent.ts` の `postprocess` 2832〜2850 | `agents/llm_agent.ts` 393〜400 |
+| 7 | 道具を動かす | `agents/llm_agent.ts` 2909 → `agents/functions.ts` の `callToolAsync` 228 → `tool.runAsync` | `agents/llm_agent.ts` 430 → `agents/functions.ts` 119 |
+| 8 | 出来事をしまってから流す | `runner/runner.ts` 989・997 → `processAndAppendEvent` 1179 → `appendEvent` 1216 | `runner/runner.ts` 155・160 → 213〜226 |
+
+作らなかったもの（どれも本物にはあります）:
+
+| 作らなかったもの | 本物のファイル（adk-js/core/src/） | 作った道の、どこに差し込まれるか |
+|---|---|---|
+| プラグイン（全部のエージェントに効くコールバック） | `plugins/` | `runner/runner.ts` 764（質問が来たとき）・949（回す前）・1193（出来事 1 つごと）・1064（回した後）、`agents/llm_agent.ts` 3251・3351（モデルの前後）、`agents/functions.ts` 613・691（道具の前後） |
+| 再開（止まった実行の続き） | `apps/resumability_config.ts` | `runner/runner.ts` 459・526・549 → `setupContextForResumedInvocation` 850 → `populateInvocationAgentStates` 907、`agents/llm_agent.ts` の `runAsyncImpl` の頭 1626 |
+| ライブ（声の会話） | `agents/live_request_queue.ts`・`models/base_llm_connection.ts` | 別の入口 `Runner.runLive`（`runner/runner.ts` 1380）→ 1504 → `BaseAgent.runLive` → `LlmAgent.runLiveFlow` 1802 → `llm.connect` 1880 |
+| ワークフロー（グラフで順番を決める） | `workflow/` | `runner/runner.ts` の `runRoot` 1165〜1167 で分かれ、`runNodeAsInvocation` に入る |
+| A2A（ほかの場所のエージェントと話す） | `a2a/` | 呼びに行く側: `RemoteA2AAgent.runAsyncImpl`（`a2a/a2a_remote_agent.ts` 312。`LlmAgent` の代わり）。呼ばれる側: `A2AAgentExecutor.execute`（`a2a/agent_executor.ts` 199）が `runner.runAsync` を呼ぶ |
+| ファイルと記憶 | `artifacts/`・`memory/` | `Runner` が箱に入れ（`runner/runner.ts` 624〜635）、道具が `Context` から使う（`agents/context.ts` 144〜156・236〜246） |
+| 人の確認と認証 | `tools/tool_confirmation.ts`・`auth/` | 道具を動かした後（`agents/llm_agent.ts` 2938〜2975） |
+| 履歴の圧縮 | `apps/compaction.ts`・`context/` | 回し終わった後（`runner/runner.ts` 1085 → 1095〜1131） |
+| 計画・コードの実行・依頼の下ごしらえの列 | `planners/`・`code_executors/`・`agents/processors/` | 依頼を組み立てる列 `requestProcessors`（`agents/llm_agent.ts` 1185〜1201。回すのは 2508〜2512）と `responseProcessors`（1225〜1229。2784） |
+| 道具の束（MCP など） | `tools/base_toolset.ts`・`tools/mcp/` | 道具の宣言を足す所（`agents/llm_agent.ts` 2632〜2648） |
+| 実行の記録（OpenTelemetry） | `telemetry/` | 道のそれぞれを包む: `runner/runner.ts` 430・`agents/base_agent.ts` 332・`agents/llm_agent.ts` 3201・`agents/functions.ts` 224 |
+| エージェントの前後のコールバック | `agents/base_agent.ts` | `runAsync` の中（339・359） |
+
+mini-adk にあって、本物の `core/src` に無いもの: `ClaudeCliLlm` と `claude_cli_functions.ts`（手元の `claude` コマンドをモデルにする）、`ScriptedLlm`（台本のモデル）、
+`genai_types.ts`（本物は `@google/genai` の型を使う）、`LlmAgent.runWithoutRunner`（`Runner` を作る前の回の呼び方を残すため）。
+`src/cli/`・`src/cli_entrypoint.ts`・`src/utils/agent_loader.ts`・`src/utils/file_utils.ts` にあたるものは、本物では別のパッケージ（`dev/`）にあります。
+
+| ファイル | 中身 |
+|---|---|
+| `examples/ep19.ts` | 実行例（`npm run ep19 -- trace`・`claude`・`all`。`claude` だけが claude を 1〜2 回起動する） |
+| `test/ep19_whole.test.ts` | 上の動きのテスト 5 個（`claude` は呼ばない。node で実行例を本当に起動して確かめる） |
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -827,6 +872,7 @@ $ npm run ep15 -- loop      # 第 15 回の実行例（順に・同時に・繰�
 $ npm run ep16 -- call      # 第 16 回の実行例（エージェントを道具にする。declare・state も claude を呼ばない。claude は 3 回くらい起動する）
 $ npm run ep17 -- scripted  # 第 17 回の実行例（ストリーミング。mode・tool も claude を呼ばない。raw・claude は 2 回ずつ起動する）
 $ npm run adk -- run examples/ep18_scripted_agent.ts  # 第 18 回（コマンドから会話する。claude を呼ばない。npm run ep18 は claude のエージェントで、1 行聞くたびに 1〜2 回起動する）
+$ npm run ep19 -- trace     # 第 19 回の実行例（1 回の質問が通る道。all も claude を呼ばない。claude は 1〜2 回起動する）
 ```
 
 ## 作り

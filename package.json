@@ -28,7 +28,8 @@
     "ep15": "node examples/ep15.ts",
     "ep16": "node examples/ep16.ts",
     "ep17": "node examples/ep17.ts",
-    "ep18": "node src/cli_entrypoint.ts run examples/ep18_agent.ts"
+    "ep18": "node src/cli_entrypoint.ts run examples/ep18_agent.ts",
+    "ep19": "node examples/ep19.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"
