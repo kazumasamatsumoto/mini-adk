@@ -47,6 +47,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep23` | 第 23 回 LoggingPlugin | 割り込み口ごとに、そこで見えるものを書くプラグイン `LoggingPlugin`（12 個の口。何も差し替えない）・道具の結果が失敗かを見分ける `classifyToolResultError` と `toolResultClassifier`・同じ失敗を 2 回書かないための印 `markToolErrorRecorded` と `popToolErrorRecorded`・書く先 `logger`（`setLogger` で差し替えられる） |
 | `ep24` | 第 24 回 ReflectAndRetryToolPlugin | 失敗した道具を、理由と助言を付けてモデルにやり直させるプラグイン `ReflectAndRetryToolPlugin`（`maxRetries`・`throwExceptionIfRetryExceeded`・`trackingScope`・`reflectionGuidance`・`retryExceededGuidance`・`extractErrorFromResult`・`getScopeKey`）・失敗を数える `ScopedFailureTracker`・`TrackingScope` と `resolveScopeKey`・印の `REFLECT_AND_RETRY_RESPONSE_TYPE`・その印を失敗と見なす `classifyToolResultError` の決まり・`getErrorMessage`・`describeValueType` |
 | `ep25` | 第 25 回 プラグインの残り | 全部のエージェントに同じ指示を足すプラグイン `GlobalInstructionPlugin`（文字なら `{key}` を埋め、関数なら返した文をそのまま使う）。ほかの 3 つ（`ContextFilterPlugin`・`ToolCallIntegrityPlugin`・`SecurityPlugin`）は、本物を読んだだけで、作っていない |
+| `ep26` | 第 26 回 長く走るツール | 答えがすぐには出ない仕事を頼む `LongRunningFunctionTool`（説明の後ろに「途中の状態が返ったら、もう一度呼ばないで」の文を足す）・`BaseTool.isLongRunning`・呼び出しの id を集める `getLongRunningFunctionCalls`・関数呼び出しの `Event` に付く `longRunningToolIds`・長く走る道具が何も返さなければ、結果の出来事を作らない `handleFunctionCallsAsync` |
 
 第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
@@ -1141,6 +1142,45 @@ mini-adk にあって、本物の `core/src` に無いもの: `ClaudeCliLlm` と
 - 本物の指示文は、文字のほかに `Part`・配列・`Content` のこともあり、形ごとに前へ足します（79〜97 行）。mini-adk の指示文は文字だけなので、文字の場合だけを作りました。
 - 本物には、根のエージェントに書く `globalInstruction` という古い項目もあります（使うのをやめる予定。`agents/processors/instructions_llm_request_processor.ts` 111〜127 行）。mini-adk には、はじめからありません。
 
+### 第 26 回 長く走るツール（`ep26`）
+
+課長の承認のように、答えがすぐには出ない仕事を頼む道具 `LongRunningFunctionTool` を作りました。
+裏で走らせ続ける仕組みではありません。`execute` は、受け付けた番号のような途中の状態をすぐに返すか、何も返さずに終わります。
+
+伝える相手は 2 人です（行は本物の `core/src/`）:
+
+| 相手 | 何で伝えるか | 呼ぶ行 → 入る所 → 返るもの |
+|---|---|---|
+| モデル | 宣言の説明の後ろに足す文。「途中の状態が返っていたら、もう一度呼ばないで」 | `agents/llm_agent.ts` `runOneStepAsync` 2666 行 → `tools/base_tool.ts` `processLlmRequest` 153 行 → `tools/long_running_tool.ts` `_getDeclaration` 43 行（足すのは 46 行）→ 169 行の `registerToolDeclaration` が依頼に入れる |
+| 会話を見せる側（画面など） | 関数呼び出しの出来事に付く印 `longRunningToolIds` | `agents/llm_agent.ts` `postprocess` 2845 行 → `agents/functions.ts` `getLongRunningFunctionCalls` 99 行（`isLongRunning` を見て、id を集める）→ 2844 行で出来事に入れ、2850 行で流す |
+
+道具が返したもので、その後が変わります:
+
+| 返したもの | 結果の出来事 | モデル |
+|---|---|---|
+| 途中の状態（`{ status: '承認待ち' }`・空文字・`0`・`false` も） | 作る | もう 1 回呼ばれ、状態を読んで答える |
+| 何も返さない（`undefined`・`null`） | 作らない（`agents/functions.ts` 732〜745 行）。`actions` に書いたものがあれば、中身の無い出来事で運ぶ | 呼ばれない。最後の出来事が、印の付いた関数呼び出しになり、`isFinalResponse` が `true` になるため |
+
+- **印は「待っている」ではなく「長く走る道具の呼び出し」という意味**です。途中の状態を返したときも、返さなかったときも、同じように付きます。
+- **`isFinalResponse` に気をつける所**: 印の付いた出来事は `true` になりますが、道具が途中の状態を返したなら、その後にも出来事が続きます（`npm run ep26 -- long`）。最初の `true` で読むのをやめると、答えを取りこぼします。
+- **`FunctionTool` に `isLongRunning: true` を渡す**こともできます。印は付きますが、説明の文は足されません。
+- 足す文は頼みごとで、必ず守られるわけではありません。二重に受け付けて困る仕事は、道具の側でも確かめます。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/tools/long_running_tool.ts` | `LongRunningFunctionTool` | `core/src/tools/long_running_tool.ts` |
+| `src/tools/base_tool.ts`・`function_tool.ts` | `isLongRunning` を受け取って持つ | `core/src/tools/base_tool.ts` 76・88 行、`function_tool.ts` 105・254 行 |
+| `src/agents/functions.ts` | `getLongRunningFunctionCalls`・何も返さないとき | `core/src/agents/functions.ts` 99〜115・652〜658・727〜745・947〜956 行 |
+| `src/agents/llm_agent.ts` | 印を付ける（`postprocess`） | `core/src/agents/llm_agent.ts` 2837〜2849 行 |
+| `examples/ep26.ts` | 実行例（`npm run ep26 -- declare`・`plain`・`long`・`silent`・`mixed`・`screen`・`claude plain`・`claude long`。後ろに `vague` を付けると、道具の説明を分かりにくくする） | — |
+| `test/ep26_long_running_tool.test.ts` | 上の動きのテスト 32 個 | `core/test/tools/long_running_tool_test.ts`・`core/test/agents/functions_test.ts`・`llm_agent_test.ts` の同じ場合に合わせた |
+
+本物との違い:
+
+- 本物には、止めた実行を続きから動かす設定（`resumabilityConfig`）があり、そのときは、途中の状態を返しても止まります（`agents/llm_agent.ts` 1725〜1741 行の `PauseTracker`）。mini-adk には無く、本物で設定していないときと同じ動きです。
+- 本物で最初から付いてくる 2 つの長く走る道具（`get_user_choice`・`adk_request_input`）は作っていません。
+- 本物は、認証の頼み・人の確認の頼みにも、同じ印を使います（`agents/functions.ts` 148・202 行）。mini-adk には、どちらの頼みもまだありません。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -1172,6 +1212,7 @@ $ npm run ep22 -- order closed record  # 第 22 回の実行例（PluginManager�
 $ npm run ep23 -- log       # 第 23 回の実行例（LoggingPlugin。plain・naive・classify off・classify on・crash も claude を呼ばない。claude は 2〜3 回起動する）
 $ npm run ep24 -- retry     # 第 24 回の実行例（ReflectAndRetryToolPlugin。claude のほかの場合は claude を呼ばない。claude on は 2〜4 回起動する）
 $ npm run ep25 -- global    # 第 25 回の実行例（GlobalInstructionPlugin。plain・func・missing・log first・log last も claude を呼ばない。claude は 2 回起動する）
+$ npm run ep26 -- long      # 第 26 回の実行例（長く走る道具。declare・plain・silent・mixed・screen も claude を呼ばない。claude は 3〜4 回起動する）
 ```
 
 ## 作り
@@ -1182,7 +1223,7 @@ $ npm run ep25 -- global    # 第 25 回の実行例（GlobalInstructionPlugin�
   （tsconfig.json の `allowImportingTsExtensions`）。
 - `src/index.ts` … 入口。回が進むごとに、ここから部品を出す。
 - `src/models/` … モデルの口（`BaseLlm`）と、渡すもの・返るもの。偽物のモデル（`ScriptedLlm`）と、`claude` コマンドを呼ぶモデル（`ClaudeCliLlm`）。
-- `src/tools/` … 道具の土台（`BaseTool`）と、関数を道具にする `FunctionTool`。繰り返しを止める `exit_loop`（第 15 回から）。エージェントを道具にする `AgentTool`（第 16 回から）。
+- `src/tools/` … 道具の土台（`BaseTool`）と、関数を道具にする `FunctionTool`。繰り返しを止める `exit_loop`（第 15 回から）。エージェントを道具にする `AgentTool`（第 16 回から）。答えがすぐには出ない仕事の `LongRunningFunctionTool`（第 26 回から）。
 - `src/agents/` … エージェント（`LlmAgent`）と、道具を動かす `handleFunctionCallsAsync`（第 7 回から）。エージェントの土台 `BaseAgent` と、移す係（第 14 回から）。子を順に・同時に・繰り返し回す `SequentialAgent`・`ParallelAgent`・`LoopAgent`（第 15 回から）。
 - `src/events/` … 出来事（`Event`）と、それを読む関数（第 7 回から）。出来事に付く「したこと」（`EventActions`。第 8 回から）。
 - `src/sessions/` … 会話の入れ物（`Session`）と、それをしまう係（`InMemorySessionService`。第 9 回から）。状態を読み書きする `State`（第 11 回から）。

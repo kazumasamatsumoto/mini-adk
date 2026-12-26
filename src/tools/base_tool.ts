@@ -29,10 +29,12 @@ export interface ToolProcessLlmRequest {
   llmRequest: LlmRequest;
 }
 
-/** BaseTool の constructor に渡すもの。本物には isLongRunning・customMetadata もある */
+/** BaseTool の constructor に渡すもの。本物には customMetadata もある */
 export interface BaseToolParams {
   name: string;
   description: string;
+  /** 第 26 回: 答えがすぐには出ない道具か */
+  isLongRunning?: boolean;
 }
 
 /** すべての道具の親。FunctionTool は、これを継ぐ */
@@ -41,10 +43,13 @@ export abstract class BaseTool {
   readonly name: string;
   /** 道具の説明。モデルは、これを読んで、いつ使うかを決める */
   readonly description: string;
+  /** 第 26 回: 答えがすぐには出ない道具か。省けば false */
+  readonly isLongRunning: boolean;
 
   constructor(params: BaseToolParams) {
     this.name = params.name;
     this.description = params.description;
+    this.isLongRunning = params.isLongRunning ?? false;
   }
 
   /**

@@ -9,10 +9,12 @@
 // 第 13 回: 道具の前後のコールバックを呼ぶようにした（前は本物の 623〜637 行、後は 700〜718 行）。
 // コールバックは投げることがあるので、待ち方を Promise.allSettled にした（本物の 917〜946 行。始めた呼び出しが全部終わるのを待ってから投げる）。
 // 第 22 回: コールバックの前に、箱の中のプラグインを呼ぶ（道具の前 612〜617 行・後 690〜696 行・投げたとき 661〜667 行・道具が無いとき 524〜530 行）。
+// 第 26 回: 長く走る道具の呼び出しの id を集める getLongRunningFunctionCalls（本物の 99〜115 行）を足した。
+// 長く走る道具が何も返さなかったら、結果の出来事を作らない（本物の 652〜658・727〜745・947〜956 行）。
 import type { FunctionCall, FunctionResponse, Part } from '../genai_types.ts';
 import { createEvent, getFunctionCalls } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
-import { mergeEventActions } from '../events/event_actions.ts';
+import { isDefaultEventActions, mergeEventActions } from '../events/event_actions.ts';
 import { BaseTool } from '../tools/base_tool.ts';
 import { Context } from './context.ts';
 import { toInvocationContext } from './invocation_context.ts';
@@ -34,6 +36,25 @@ export interface HandleFunctionCallsParams {
   author?: string;
   /** invocationContext を渡さないときの、結果の出来事の invocationId。省けば空文字 */
   invocationId?: string;
+}
+
+/** 第 26 回: 関数呼び出しのうち、長く走る道具の呼び出しの id を集める。印（Event の longRunningToolIds）になる */
+export function getLongRunningFunctionCalls(
+  functionCalls: FunctionCall[],
+  toolsDict: Record<string, BaseTool>,
+): Set<string> {
+  const longRunningToolIds = new Set<string>();
+  for (const functionCall of functionCalls) {
+    if (
+      functionCall.name &&
+      Object.hasOwn(toolsDict, functionCall.name) &&
+      toolsDict[functionCall.name]!.isLongRunning &&
+      functionCall.id
+    ) {
+      longRunningToolIds.add(functionCall.id);
+    }
+  }
+  return longRunningToolIds;
 }
 
 /** 結果の出来事の author は、今のエージェントの名前（本物の 71〜73 行） */
@@ -78,6 +99,7 @@ class ToolNotFoundPlaceholder extends BaseTool {
 /**
  * 関数呼び出し 1 つを動かし、関数の結果の出来事を返す。
  * 道具が見つからない・道具が投げたときも投げずに、エラーの文を結果にする（モデルに失敗を伝え、ループを続けるため）。
+ * 第 26 回: 長く走る道具が何も返さなければ、結果の出来事は無い（null）。
  */
 async function executeSingleFunctionCall({
   invocationContext,
@@ -93,7 +115,7 @@ async function executeSingleFunctionCall({
   beforeToolCallbacks: SingleBeforeToolCallback[];
   afterToolCallbacks: SingleAfterToolCallback[];
   author: string;
-}): Promise<Event> {
+}): Promise<Event | null> {
   // 道具に渡す文脈。呼び出しごとに新しく作る。外側の箱は、写さずにそのまま渡す
   const toolContext = new Context({
     invocationContext,
@@ -148,7 +170,12 @@ async function executeSingleFunctionCall({
   if (functionResponse == null) {
     try {
       const rawFunctionResponse = await tool.runAsync({ args: functionArgs, toolContext });
-      functionResponse = normalizeCallbackResponse(rawFunctionResponse) ?? { result: rawFunctionResponse };
+      // 第 26 回: 長く走る道具が何も返さなかったら、undefined のまま下へ（下で、結果の出来事を作らない）
+      if (rawFunctionResponse == null && !tool.isLongRunning) {
+        functionResponse = { result: rawFunctionResponse };
+      } else {
+        functionResponse = normalizeCallbackResponse(rawFunctionResponse);
+      }
     } catch (e: unknown) {
       // プラグインが直さなければ { error: e.message }（本物の 660〜682 行）
       if (e instanceof Error) {
@@ -165,19 +192,20 @@ async function executeSingleFunctionCall({
     }
   }
 
-  // 道具の後。先にプラグイン、次にコールバック。前で結果が返ったときも、道具が投げたときも呼ぶ
+  // 道具の後。先にプラグイン、次にコールバック。前で結果が返ったときも、道具が投げたときも呼ぶ。結果が無ければ {} を見せる
+  const callbackResult = functionResponse ?? {};
   let alteredFunctionResponse = normalizeCallbackResponse(
     await invocationContext.pluginManager.runAfterToolCallback({
       tool,
       toolArgs: functionArgs,
       toolContext,
-      result: functionResponse,
+      result: callbackResult,
     }),
   );
   if (alteredFunctionResponse == null) {
     for (const callback of afterToolCallbacks) {
       alteredFunctionResponse = normalizeCallbackResponse(
-        await callback({ tool, args: functionArgs, context: toolContext, response: functionResponse }),
+        await callback({ tool, args: functionArgs, context: toolContext, response: callbackResult }),
       );
       if (alteredFunctionResponse != null) {
         break;
@@ -185,6 +213,20 @@ async function executeSingleFunctionCall({
     }
   }
   functionResponse = alteredFunctionResponse ?? functionResponse;
+
+  // 第 26 回: 長く走る道具は、何も返さなくてよい。答えは後から来るので、結果の出来事を作らない
+  if (tool.isLongRunning && functionResponse == null) {
+    // 道具が actions に書いたもの（state の変更など）だけは、中身の無い出来事で運ぶ
+    if (!isDefaultEventActions(toolContext.actions)) {
+      return createEvent({
+        invocationId: toolContext.invocationId,
+        author,
+        actions: toolContext.actions,
+        branch: toolContext.invocationContext.branch,
+      });
+    }
+    return null;
+  }
 
   return buildResponseEvent(
     { id: functionCall.id, name: tool.name, response: functionResponse },
@@ -214,6 +256,7 @@ function buildResponseEvent(
 
 /**
  * 出来事の中の関数呼び出しを全部動かし、結果を 1 つの出来事にまとめて返す。関数呼び出しが無ければ null。
+ * 第 26 回: 結果が 1 つも無いとき（どれも長く走る道具で、何も返さなかった）も null。
  * 道具は同時に動かし（Promise.allSettled）、結果は呼び出しの順に並べる。コールバックが投げたら、全部終わるのを待ってから投げる。
  * 結果の出来事の role は 'user'。モデルから見ると、関数の結果は「こちら側からの発言」になる。
  */
@@ -248,7 +291,12 @@ export async function handleFunctionCallsAsync({
     if (result.status === 'rejected') {
       throw result.reason;
     }
-    functionResponseEvents.push(result.value);
+    if (result.value !== null) {
+      functionResponseEvents.push(result.value);
+    }
+  }
+  if (functionResponseEvents.length === 0) {
+    return null;
   }
   return mergeParallelFunctionResponseEvents(functionResponseEvents);
 }

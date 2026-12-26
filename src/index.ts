@@ -180,3 +180,7 @@ export type { PerItemFailuresCounter, ToolFailureResponse } from './plugins/_ref
 
 // 第 25 回: 全部のエージェントに、同じ指示を足す GlobalInstructionPlugin
 export { GlobalInstructionPlugin } from './plugins/global_instruction_plugin.ts';
+
+// 第 26 回: 長く走る道具 LongRunningFunctionTool（答えがすぐには出ない仕事）と、その呼び出しの id を集める関数
+export { LongRunningFunctionTool } from './tools/long_running_tool.ts';
+export { getLongRunningFunctionCalls } from './agents/functions.ts';

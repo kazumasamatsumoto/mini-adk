@@ -29,13 +29,15 @@ export type ToolExecuteFunction<TParameters extends ToolInputParameters> = (
 
 /**
  * FunctionTool を作るときに渡すもの。name・description・parameters の 3 つが、モデルに見せる宣言になる。
- * 本物には response（戻り値のスキーマ）・isLongRunning・customMetadata・requireConfirmation もある。
+ * 本物には response（戻り値のスキーマ）・customMetadata・requireConfirmation もある。
  */
 export type ToolOptions<TParameters extends ToolInputParameters> = {
   name?: string;
   description: string;
   parameters?: TParameters;
   execute: ToolExecuteFunction<TParameters>;
+  /** 第 26 回: 答えがすぐには出ない道具か。LongRunningFunctionTool は、いつも true にする */
+  isLongRunning?: boolean;
 };
 
 /**
@@ -91,6 +93,7 @@ export class FunctionTool<TParameters extends ToolInputParameters = undefined> e
     super({
       name,
       description: options.description,
+      isLongRunning: options.isLongRunning,
     });
     this.execute = options.execute;
     this.parameters = options.parameters;

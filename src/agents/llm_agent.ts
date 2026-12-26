@@ -41,10 +41,12 @@
 //   - 同じ返事の細切れどうし、id が同じ。partial でない出来事を流したら、次のために id を作り直す（runOneStepAsync。本物の 2752〜2757 行）
 //   - 関数呼び出しがあっても、道具を動かさない（postprocess。本物の 2859〜2863 行）
 //   - 最後の答えにならない（isFinalResponse）。流れが partial のまま終わったら、警告してループを止める（runAsyncImpl。本物の 1750〜1753 行）
+//
+// 第 26 回: 関数呼び出しの出来事に、長く走る道具の呼び出しの id を付ける（postprocess の longRunningToolIds。本物の 2843〜2847 行）。
 import type { Content } from '../genai_types.ts';
 import { BaseAgent } from './base_agent.ts';
 import type { BaseAgentConfig } from './base_agent.ts';
-import { handleFunctionCallsAsync } from './functions.ts';
+import { getLongRunningFunctionCalls, handleFunctionCallsAsync } from './functions.ts';
 import { createEvent, createNewEventId, getFunctionCalls, isFinalResponse, populateClientFunctionCallId } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
 import type { BaseLlm } from '../models/base_llm.ts';
@@ -399,8 +401,15 @@ export class LlmAgent extends BaseAgent {
       ...modelResponseEvent,
       ...llmResponse,
     });
-    if (getFunctionCalls(mergedEvent).length > 0) {
+    const functionCalls = getFunctionCalls(mergedEvent);
+    if (functionCalls.length > 0) {
       populateClientFunctionCallId(mergedEvent);
+      // 第 26 回: 長く走る道具の呼び出しなら、その id を印として付ける（本物の 2843〜2847 行）。細切れには付けない
+      if (!mergedEvent.partial) {
+        mergedEvent.longRunningToolIds = Array.from(
+          getLongRunningFunctionCalls(functionCalls, llmRequest.toolsDict ?? {}),
+        );
+      }
     }
     yield mergedEvent;
 

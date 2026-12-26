@@ -30,7 +30,7 @@ export interface Event extends LlmResponse {
   /** この出来事で「したこと」（状態の変更・止めてよい・渡す先など） */
   actions: EventActions;
 
-  /** 長く動く道具の関数呼び出しの id。mini-adk には長く動く道具が無いので、いつも空 */
+  /** 長く走る道具の関数呼び出しの id（第 26 回）。関数呼び出しの出来事にだけ入る。会話を見せる側は、これで、どの呼び出しの答えが後から来るかを知る */
   longRunningToolIds?: string[];
 
   /** 枝（agent_1.agent_2 のような形）。サブエージェントの回で使う */
