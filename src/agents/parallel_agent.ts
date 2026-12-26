@@ -8,8 +8,9 @@
 //
 // 第 27 回: 子の 1 人が答えを待って止まっても、兄弟は最後まで回す。そのあと「終わった」を書かずに終わる（PauseTracker。本物の 84・114・128〜140 行）。
 //
-// 本物との違い: 本物は、止まった実行の続きを始めるとき、終わった子を飛ばす（loadAgentState・99〜104 行の endOfAgents）。
-// 本物の Aclosing（utils/context_utils.ts）の代わりに、AsyncGenerator の return() で閉じる。声の会話（runLiveImpl）は、本物でも未対応（147 行）。
+// 第 28 回: 控えがあれば続き。もう終わった子は飛ばし、残りの子だけを回す（loadAgentState・endOfAgents。68〜77・88〜104 行）。
+//
+// 本物との違い: 本物の Aclosing（utils/context_utils.ts）の代わりに、AsyncGenerator の return() で閉じる。声の会話（runLiveImpl）は、本物でも未対応（147 行）。
 // 本物の v2.6.0 では、このクラスに @deprecated が付いている（46〜54 行。Workflow を使うように、と書いてある）。
 import type { Event } from '../events/event.ts';
 import { BaseAgent } from './base_agent.ts';
@@ -37,7 +38,8 @@ export class ParallelAgent extends BaseAgent {
       return;
     }
 
-    if (context.isResumable) {
+    const agentState = this.loadAgentState(context);
+    if (context.isResumable && agentState === undefined) {
       context.setAgentState(this.name, { agentState: createBaseAgentState() });
       yield this.createAgentStateEvent(context);
       if (context.abortSignal?.aborted) {
@@ -52,8 +54,11 @@ export class ParallelAgent extends BaseAgent {
     try {
       const agentRuns: AsyncGenerator<Event, void, void>[] = [];
       for (const subAgent of this.subAgents) {
-        context.setAgentState(subAgent.name);
-        context.resetSubAgentStates(subAgent.name);
+        // 第 28 回: 続きなら、子の控えを消さない
+        if (agentState === undefined) {
+          context.setAgentState(subAgent.name);
+          context.resetSubAgentStates(subAgent.name);
+        }
 
         // 子ごとに、枝と止める合図を付けた箱を作る
         const subAgentCtx = createBranchCtxForSubAgent({
@@ -62,8 +67,12 @@ export class ParallelAgent extends BaseAgent {
           originalContext: context,
           abortSignal: branchAbort.controller.signal,
         });
-        // 呼ぶだけ。async * の中身は、mergeAgentRuns が next() を呼んだときに動き出す
-        agentRuns.push(subAgent.runAsync(subAgentCtx));
+        // 第 28 回: もう「終わった」と書かれた子は、回さない
+        const isFinished = Object.hasOwn(subAgentCtx.endOfAgents, subAgent.name) && subAgentCtx.endOfAgents[subAgent.name];
+        if (!isFinished) {
+          // 呼ぶだけ。async * の中身は、mergeAgentRuns が next() を呼んだときに動き出す
+          agentRuns.push(subAgent.runAsync(subAgentCtx));
+        }
       }
 
       for await (const event of mergeAgentRuns(agentRuns, branchAbort.controller, directSubAgentNames)) {

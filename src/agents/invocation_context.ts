@@ -11,12 +11,14 @@
 // 第 27 回: 止まるための部品を足した。設定 resumabilityConfig（本物の 469・514・550〜552 行）・係の進み具合 agentStates と endOfAgents（458〜464・566〜602 行）・
 //   答えの出ていない呼び出しを数える getUnresolvedLongRunningCallIds と shouldPauseInvocation（702〜760 行）・それを一歩の間覚えておく PauseTracker（875〜904 行）。
 //
-// 本物との違い: 本物は、ファイル・記憶・認証の係、声の会話、圧縮なども持つ。止まった実行を続ける側
-// （populateInvocationAgentStates・hasPausedTrailingEvent・isLastBranchEventPaused）は、まだ作っていない。
-// mini-adk は、ここまでの回で作ったものだけを持つ。
+// 第 28 回: 止まった実行を、続きから動かすための部品を足した。セッションの出来事から控えを組み立て直す populateInvocationAgentStates（608〜638 行）・
+//   この実行・この枝の出来事を選ぶ getEvents（646〜672 行）・答えの無い呼び出しが末尾に残っているかを見る hasPausedTrailingEvent と isLastBranchEventPaused（1120〜1346 行）。
+//
+// 本物との違い: 本物は、ファイル・記憶・認証の係、声の会話、圧縮なども持つ。道具の確認の頼み（adk_request_confirmation）と
+// ワークフローの部品（NodeTool）のための場合分けは、mini-adk には無い。mini-adk は、ここまでの回で作ったものだけを持つ。
 import { randomUUID } from 'node:crypto';
 import type { ResumabilityConfig } from '../apps/resumability_config.ts';
-import { getFunctionCalls } from '../events/event.ts';
+import { getFunctionCalls, getFunctionResponses, isContentlessUserEvent } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
 import type { Content } from '../genai_types.ts';
 import { PluginManager } from '../plugins/plugin_manager.ts';
@@ -24,6 +26,7 @@ import { defineStateProperty } from '../sessions/internal_state.ts';
 import type { BaseSessionService } from '../sessions/base_session_service.ts';
 import { createSession } from '../sessions/session.ts';
 import type { Session } from '../sessions/session.ts';
+import { isDescendantBranch } from '../utils/branch_trie.ts';
 import type { BaseAgent } from './base_agent.ts';
 import type { RunConfig } from './run_config.ts';
 
@@ -96,8 +99,8 @@ export class InvocationContext {
   runConfig?: RunConfig;
   /** 外から止める合図 */
   readonly abortSignal?: AbortSignal;
-  /** 第 15 回: 枝（例: fanout.a）。根では undefined */
-  readonly branch?: string;
+  /** 第 15 回: 枝（例: fanout.a）。根では undefined。第 28 回: 続きから動かすとき、Runner が、前の枝に戻す */
+  branch?: string;
   /** 第 22 回: プラグインを束ねる係。1 回の実行の間、どのエージェントの箱でも同じもの */
   readonly pluginManager: PluginManager;
   /** 第 27 回: 答えを待つ間は止まるか */
@@ -167,6 +170,46 @@ export class InvocationContext {
   }
 
   /**
+   * 第 28 回: この実行の出来事を前から読み、「誰の番か」「終わったか」の控えを、組み立て直す（本物の 608〜638 行）。
+   * 控えを書かない係（途中のエージェント）も、中身のある出来事を流していれば「動き始めた」と控える。
+   */
+  populateInvocationAgentStates(): void {
+    if (!this.isResumable) {
+      return;
+    }
+
+    for (const event of this.getEvents({ currentInvocation: true })) {
+      const key = event.author;
+      if (!key) {
+        continue;
+      }
+
+      if (event.actions.endOfAgent) {
+        defineStateProperty(this.endOfAgents, key, true);
+        delete this.agentStates[key];
+      } else if (event.actions.agentState != null) {
+        defineStateProperty(this.agentStates, key, { ...event.actions.agentState });
+        defineStateProperty(this.endOfAgents, key, false);
+      } else if (event.author !== 'user' && event.content && !Object.hasOwn(this.agentStates, key)) {
+        defineStateProperty(this.agentStates, key, createBaseAgentState());
+        defineStateProperty(this.endOfAgents, key, false);
+      }
+    }
+  }
+
+  /** 第 28 回: セッションの出来事。この実行のもの・この枝のものだけに絞れる（本物の 646〜672 行） */
+  getEvents(options?: { currentInvocation?: boolean; currentBranch?: boolean }): Event[] {
+    let results = [...this.session.events];
+    if (options?.currentInvocation) {
+      results = results.filter((event) => event.invocationId === this.invocationId);
+    }
+    if (options?.currentBranch) {
+      results = results.filter((event) => isBranchMatch(event, this.branch, this.session.events));
+    }
+    return results;
+  }
+
+  /**
    * 第 27 回: この出来事の中の、まだ答えの出ていない、長く走る道具の呼び出しの id（本物の 702〜744 行）。
    * 本物は、印の無い古い形の頼み（adk_request_input など）も数え、ワークフローの部品が答えたものは外す。mini-adk には、どちらも無い。
    */
@@ -222,6 +265,80 @@ export class PauseTracker {
   get shouldPause(): boolean {
     return this.pendingCallIds.size > 0;
   }
+}
+
+/** この枝の出来事か。user の返事は、この枝（と、その下）の呼び出しへの返事だけを数える（本物の 789〜848 行） */
+function isBranchMatch(event: Event, branch: string | undefined, events: readonly Event[]): boolean {
+  if (event.author !== 'user') {
+    return event.branch === branch;
+  }
+
+  const responseIds = getFunctionResponses(event).flatMap((response) => response.id ?? []);
+  if (branch && responseIds.length > 0) {
+    const branchCallIds = new Set(
+      events
+        .filter((branchEvent) => branchEvent.branch === branch || isDescendantBranch(branchEvent.branch, branch))
+        .flatMap((branchEvent) => getFunctionCalls(branchEvent).map((functionCall) => functionCall.id)),
+    );
+    if (!responseIds.some((id) => branchCallIds.has(id))) {
+      return false;
+    }
+  }
+  return event.branch == null || branch == null || event.branch === branch || isDescendantBranch(event.branch, branch);
+}
+
+/**
+ * 第 28 回: この実行・この枝の末尾に、user がまだ答えていない、長く走る道具の呼び出しが残っているか（本物の 1120〜1267 行）。
+ * PauseTracker は「今の一歩で流れた出来事」を、こちらは「セッションに残っている出来事」を見る。
+ */
+export function hasPausedTrailingEvent(context: InvocationContext): boolean {
+  if (!context.isResumable) {
+    return false;
+  }
+
+  const branchEvents = context.getEvents({ currentInvocation: true, currentBranch: true });
+  const answeredByUser = new Set<string>();
+  for (let i = branchEvents.length - 1; i >= 0; i--) {
+    const event = branchEvents[i]!;
+    if (event.partial || isContentlessUserEvent(event)) {
+      continue;
+    }
+    if (event.author === 'user') {
+      for (const response of getFunctionResponses(event)) {
+        if (response.id) {
+          answeredByUser.add(response.id);
+        }
+      }
+      continue;
+    }
+
+    if (getFunctionCalls(event).length > 0) {
+      if (context.getUnresolvedLongRunningCallIds(event).some((id) => !answeredByUser.has(id))) {
+        return true;
+      }
+      continue;
+    }
+
+    // 関数の結果と、中身の無い控えは、飛ばして前へ。文章の返事まで来たら、それより前は見ない
+    if (getFunctionResponses(event).length === 0 && (event.content?.parts?.length ?? 0) > 0) {
+      break;
+    }
+  }
+  return false;
+}
+
+/** 第 28 回: この枝か、その下のどれかの枝に、答えの無い呼び出しが残っているか（本物の 1304〜1346 行） */
+export function isLastBranchEventPaused(context: InvocationContext): boolean {
+  if (hasPausedTrailingEvent(context)) {
+    return true;
+  }
+  const descendantBranches = new Set(
+    context
+      .getEvents({ currentInvocation: true })
+      .map((event) => event.branch)
+      .filter((branch) => isDescendantBranch(branch, context.branch)),
+  );
+  return [...descendantBranches].some((branch) => hasPausedTrailingEvent(context.clone({ branch })));
 }
 
 /** 1 回の実行の id。e- に UUID を続けたもの。本物は newId()、mini-adk は randomUUID() */

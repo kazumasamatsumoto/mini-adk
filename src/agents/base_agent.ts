@@ -9,9 +9,10 @@
 // 第 22 回: 動く前・動いた後・投げたときに、箱の中のプラグインを呼ぶようにした
 //   （handleBeforeAgentCallback 576〜635 行・handleAfterAgentCallback 644〜701 行・handleAgentErrorCallback 455〜471 行）。
 // 第 27 回: 係の進み具合（agentStates・endOfAgents）を、出来事にして流す createAgentStateEvent（245〜266 行）。
+// 第 28 回: 控えてある自分の進み具合を読む loadAgentState（219〜236 行）。続きから動かすとき、どこから始めるかを決めるのに使う。
 //
 // 本物との違い: 本物の BaseAgent は、ワークフローの部品（BaseNode）を継ぎ、エージェントごとの前後のコールバック
-// （beforeAgentCallback・afterAgentCallback）・声の会話（runLive）・写し（clone）・再開のときに進み具合を読む loadAgentState・
+// （beforeAgentCallback・afterAgentCallback）・声の会話（runLive）・写し（clone）・
 // 実行の記録（recordAgentInvocation）も持つ。mini-adk は、木と、回す入口と、プラグインの割り込みだけ。
 import { createEvent } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
@@ -20,6 +21,7 @@ import type { Content } from '../genai_types.ts';
 import { isInvocationCancellation, toError } from '../utils/error_utils.ts';
 import { Context } from './context.ts';
 import { InvocationContext, createBaseAgentState } from './invocation_context.ts';
+import type { BaseAgentState } from './invocation_context.ts';
 
 /** BaseAgent を作るときに渡すもの（本物の 58〜65 行のうち、コールバックを除いたもの） */
 export interface BaseAgentConfig {
@@ -186,6 +188,20 @@ export abstract class BaseAgent {
       ...parentContext,
       agent: this,
     });
+  }
+
+  /** 第 28 回: 控えてある、自分の進み具合の写し。無ければ undefined（＝はじめから動く）。parseState を渡すと、形を整えて返す（本物の 219〜236 行） */
+  protected loadAgentState(ctx: InvocationContext): BaseAgentState | undefined;
+  protected loadAgentState<S extends object>(ctx: InvocationContext, parseState: (raw: BaseAgentState) => S): S | undefined;
+  protected loadAgentState<S extends object>(
+    ctx: InvocationContext,
+    parseState?: (raw: BaseAgentState) => S,
+  ): S | BaseAgentState | undefined {
+    if (!Object.hasOwn(ctx.agentStates, this.name)) {
+      return undefined;
+    }
+    const stateCopy = createBaseAgentState(ctx.agentStates[this.name]);
+    return parseState ? parseState(stateCopy) : stateCopy;
   }
 
   /** 第 27 回: 自分の進み具合（どこまで進んだか・終わったか）だけを載せた、中身の無い出来事。セッションに残すため（本物の 245〜266 行） */

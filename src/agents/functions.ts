@@ -11,8 +11,9 @@
 // 第 22 回: コールバックの前に、箱の中のプラグインを呼ぶ（道具の前 612〜617 行・後 690〜696 行・投げたとき 661〜667 行・道具が無いとき 524〜530 行）。
 // 第 26 回: 長く走る道具の呼び出しの id を集める getLongRunningFunctionCalls（本物の 99〜115 行）を足した。
 // 長く走る道具が何も返さなかったら、結果の出来事を作らない（本物の 652〜658・727〜745・947〜956 行）。
+// 第 28 回: 届いた関数の返事から、もとの呼び出しの出来事を id で探す findEventByFunctionCallId・findMatchingFunctionCall（本物の 1256〜1390 行）を足した。
 import type { FunctionCall, FunctionResponse, Part } from '../genai_types.ts';
-import { createEvent, getFunctionCalls } from '../events/event.ts';
+import { createEvent, getFunctionCalls, getFunctionResponses } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
 import { isDefaultEventActions, mergeEventActions } from '../events/event_actions.ts';
 import { BaseTool } from '../tools/base_tool.ts';
@@ -334,4 +335,60 @@ export function mergeParallelFunctionResponseEvents(functionResponseEvents: Even
     actions: mergedActions,
     timestamp: baseEvent.timestamp,
   });
+}
+
+/** 第 28 回: この id の関数呼び出しが入った出来事を、後ろから探す（本物の 1256〜1271 行） */
+export function findEventByFunctionCallId(
+  events: readonly Event[],
+  functionCallId: string,
+  endIndex: number = events.length,
+): Event | undefined {
+  for (let i = endIndex - 1; i >= 0; i--) {
+    const event = events[i]!;
+    for (const functionCall of getFunctionCalls(event)) {
+      if (functionCall.id === functionCallId) {
+        return event;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** 最後の出来事の返事を 1 つずつ、もとの呼び出しと合わせる。違う 2 人の呼び出しへの返事が混ざっていたら、その 2 人も返す（本物の 1300〜1342 行） */
+function resolveFunctionResponseMatch(
+  events: readonly Event[],
+  functionResponseEvent: Event | undefined = events.at(-1),
+): { resolved: Event | undefined; conflictingAuthors: [string, string] | undefined } {
+  let resolved: Event | undefined;
+  let conflictingAuthors: [string, string] | undefined;
+  if (!functionResponseEvent) {
+    return { resolved, conflictingAuthors };
+  }
+
+  const responseIndex = events.lastIndexOf(functionResponseEvent);
+  const endIndex = responseIndex === -1 ? events.length : responseIndex;
+  for (const functionResponse of getFunctionResponses(functionResponseEvent)) {
+    if (!functionResponse.id) {
+      continue;
+    }
+    const match = findEventByFunctionCallId(events, functionResponse.id, endIndex);
+    if (!match) {
+      continue;
+    }
+    if (!conflictingAuthors && resolved && resolved.author !== match.author) {
+      conflictingAuthors = [resolved.author ?? '', match.author ?? ''];
+    }
+    resolved = match;
+  }
+  return { resolved, conflictingAuthors };
+}
+
+/** 第 28 回: 関数の返事（省けば、最後の出来事）が答えている、関数呼び出しの出来事を返す（本物の 1367〜1372 行） */
+export function findMatchingFunctionCall(events: readonly Event[], functionResponseEvent?: Event): Event | undefined {
+  return resolveFunctionResponseMatch(events, functionResponseEvent).resolved;
+}
+
+/** 第 28 回: 最後の出来事が、違う 2 人の呼び出しに答えていたら、その 2 人の名前（本物の 1386〜1390 行） */
+export function getConflictingFunctionResponseAuthors(events: readonly Event[]): [string, string] | undefined {
+  return resolveFunctionResponseMatch(events).conflictingAuthors;
 }

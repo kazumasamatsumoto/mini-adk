@@ -5,7 +5,7 @@
 //   → runAsyncWithPlugins（944〜1020 行）→ runRoot（1162〜1171 行）が agent.runAsync を回し
 //   → processAndAppendEvent（1179〜1222 行）で出来事を足してから yield する。
 //
-// 本物との違い: 止まった実行の再開・ワークフロー・ファイル（artifact）・記憶（memory）・圧縮（compaction）・
+// 本物との違い: ワークフロー・ファイル（artifact）・記憶（memory）・圧縮（compaction）・
 // 実行の記録（telemetry）・道具の後片付け（close）は作っていない。
 // 第 11 回: 状態の変更（stateDelta）を、質問と一緒に渡せるようにした。質問の出来事の actions に載り、appendEvent が state に移す。
 // 第 12 回: 1 回の実行の箱 InvocationContext を作り（本物の 595〜649・805〜813 行）、質問を足す所・エージェント・出来事を足す所に渡す。
@@ -18,22 +18,28 @@
 //   回した後 … finishRun（1054〜1093 行）　失敗したとき … notifyRunError（1133〜1148 行）。この 2 つは runWithPluginLifecycle（1023〜1052 行）から
 // 第 27 回: 止まるための設定 resumabilityConfig を受け取り、1 回の実行の箱に入れる（本物の 293・645 行）。止まる所を決めるのは、エージェントの側。
 //   係の進み具合だけの出来事（agentState・endOfAgent）は、次の質問の受け手を選ぶときに飛ばす（1693〜1700 行の isAgentStateCheckpointEvent）。
+// 第 28 回: 止まった実行を、続きから動かす。入口は同じ runAsync。newMessage が関数の返事（functionResponse）なら:
+//   返事の id から、もとの呼び出しの実行の id を探し（resolveInvocationId。本物の 1916〜2025 行）、
+//   同じ実行の id で箱を作り、返事をセッションに足し、控えを組み立て直してから回す（setupContextForResumedInvocation。850〜927 行）。
+//   設定が無いときも、返事は、呼び出したエージェントに届く（determineAgentForResumption の Case 1。1624〜1680 行）。ただし、上の係の続きには戻らない。
 import type { BaseAgent } from '../agents/base_agent.ts';
+import { findEventByFunctionCallId, findMatchingFunctionCall, getConflictingFunctionResponseAuthors } from '../agents/functions.ts';
 import { InvocationContext, newInvocationContextId, requireAgent } from '../agents/invocation_context.ts';
 import { isLlmAgent } from '../agents/llm_agent.ts';
 import { createRunConfig } from '../agents/run_config.ts';
 import type { RunConfig } from '../agents/run_config.ts';
 import type { ResumabilityConfig } from '../apps/resumability_config.ts';
 import { SessionNotFoundError } from '../errors/session_not_found_error.ts';
-import { createEvent } from '../events/event.ts';
+import { createEvent, getFunctionCalls, getFunctionResponses, isContentlessUserEvent } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
 import { createEventActions } from '../events/event_actions.ts';
-import type { Content } from '../genai_types.ts';
+import type { Content, FunctionResponse } from '../genai_types.ts';
 import type { BasePlugin } from '../plugins/base_plugin.ts';
 import { PluginManager } from '../plugins/plugin_manager.ts';
 import type { BaseSessionService } from '../sessions/base_session_service.ts';
 import type { Session } from '../sessions/session.ts';
 import { isInvocationCancellation, toError } from '../utils/error_utils.ts';
+import { logger } from '../utils/logger.ts';
 
 /** Runner を作るときに渡すもの。本物の RunnerConfig（126〜201 行）のうち、mini-adk で使うもの */
 export interface RunnerConfig {
@@ -55,9 +61,9 @@ export interface RunnerConfig {
 export interface RunnerRunAsyncParams {
   userId: string;
   sessionId: string;
-  /** 1 回の実行の id。無ければ作る */
+  /** 1 回の実行の id。無ければ作る。第 28 回: 止まった実行の id を渡すと、その続き。関数の返事を渡すなら、省いてよい（id から探す） */
   invocationId?: string;
-  /** 質問。本物では、止まった実行の再開のときは省けるが、mini-adk は再開を作っていないので要る */
+  /** 質問。第 28 回: 待っていた関数の返事（functionResponse）も、ここに入れる。続きから動かすときに invocationId を渡せば、省ける */
   newMessage?: Content;
   /** 第 11 回: 質問と一緒に入れる、状態の変更 */
   stateDelta?: Record<string, unknown>;
@@ -144,34 +150,134 @@ export class Runner {
     if (!session) {
       throw new SessionNotFoundError(`Session not found: ${sessionId} (appName=${this.appName}, userId=${userId})`);
     }
-    if (!newMessage) {
-      throw new Error(`Running an agent requires a newMessage. Session: ${sessionId}, User: ${userId}`);
+    let invocationId = params.invocationId;
+    if (!invocationId && !newMessage) {
+      throw new Error(
+        `Running an agent requires either a newMessage or an invocationId to resume a previous invocation. Session: ${sessionId}, User: ${userId}`,
+      );
     }
 
     // 2. この実行の箱を 1 つ作り、質問を、user の出来事にして足す
-    const initialContext = this.createInvocationContext({
-      session,
-      runConfig,
-      invocationId: params.invocationId,
-      userContent: newMessage,
-      abortSignal: params.abortSignal,
-    });
-    const invocationContext = await this.handleNewMessage({
-      newMessage,
-      invocationContext: initialContext,
-      stateDelta: params.stateDelta,
-    });
+    const setup = { session, runConfig, stateDelta: params.stateDelta, abortSignal: params.abortSignal };
+    let invocationContext: InvocationContext | undefined;
+    let isResumed = false;
+    if (!this.resumabilityConfig?.isResumable) {
+      if (!newMessage) {
+        throw new Error(`Running an agent requires a newMessage or a resumable app. Session: ${sessionId}, User: ${userId}`);
+      }
+      // 第 28 回: 設定が無くても、関数の返事なら、もとの呼び出しと同じ実行の id にする（見つからなければ、新しい実行）
+      const resolvedInvocationId = resolveInvocationIdFromFunctionResponses({ session, newMessage, strict: false });
+      if (resolvedInvocationId !== undefined) {
+        warnIfInvocationIdIgnored(invocationId, resolvedInvocationId);
+        invocationId = resolvedInvocationId;
+      }
+      invocationContext = await this.setupContextForNewInvocation({ ...setup, newMessage, invocationId });
+    } else {
+      // 第 28 回: 続きから動かせる Runner。返事の id から、どの実行の続きかを探す
+      invocationId = resolveInvocationId({ session, newMessage, invocationId });
+      if (invocationId) {
+        invocationContext = await this.setupContextForResumedInvocation({ ...setup, newMessage, invocationId });
+        isResumed = true;
+      } else if (newMessage) {
+        invocationContext = await this.setupContextForNewInvocation({ ...setup, newMessage });
+      }
+    }
     if (!invocationContext) {
       return;
     }
 
-    // 第 14 回: 誰に回すかを決める。最後に話したエージェントが、親に戻れるなら、その人に（本物の 828〜832 行）
-    invocationContext.agent = this.determineAgentForResumption(invocationContext.session, this.agent);
+    // 第 28 回: 続きのはずが、もう「終わった」と書かれていたら、何も動かさない（本物の 569〜578 行）
+    const activeAgentName = requireAgent(invocationContext).name;
+    if (isResumed && Object.hasOwn(invocationContext.endOfAgents, activeAgentName) && invocationContext.endOfAgents[activeAgentName]) {
+      return;
+    }
 
     // 3. プラグインの割り込みで包んで、エージェントを回す
     yield* this.runWithPluginLifecycle({
       invocationContext,
       execute: () => this.runAsyncWithPlugins(invocationContext),
+    });
+  }
+
+  /** 新しい質問の箱を作る。質問を足し、誰に回すかを決める（本物の 794〜848 行） */
+  private async setupContextForNewInvocation(params: SetupContextParams & { newMessage: Content }): Promise<InvocationContext | undefined> {
+    const initialContext = this.createInvocationContext({ ...params, userContent: params.newMessage });
+    const invocationContext = await this.handleNewMessage({
+      newMessage: params.newMessage,
+      invocationContext: initialContext,
+      stateDelta: params.stateDelta,
+    });
+    if (!invocationContext) {
+      return undefined;
+    }
+
+    // 第 14 回: 誰に回すかを決める。最後に話したエージェントが、親に戻れるなら、その人に（本物の 828〜832 行）
+    // 第 28 回: 関数の返事なら、その関数を呼んだエージェントに
+    invocationContext.agent = this.determineAgentForResumption(invocationContext.session, this.agent);
+    if (invocationContext.agent !== this.agent) {
+      restoreBranchFromHistory(
+        invocationContext,
+        invocationContext.agent,
+        resolveInvocationIdFromFunctionResponses({ session: params.session, newMessage: params.newMessage, strict: false }),
+      );
+    }
+    return invocationContext;
+  }
+
+  /**
+   * 第 28 回: 止まった実行の、続きの箱を作る（本物の 850〜927 行）。
+   * 同じ実行の id で箱を作り、返事をセッションに足し、出来事から控えを組み立て直す。根の係の控えがあれば、根から回す。
+   */
+  private async setupContextForResumedInvocation(
+    params: SetupContextParams & { newMessage?: Content; invocationId: string },
+  ): Promise<InvocationContext | undefined> {
+    if (params.session.events.length === 0) {
+      throw new Error(`Session ${params.session.id} has no events to resume.`);
+    }
+
+    const userMessage = params.newMessage ?? findUserMessageForInvocation(params.session.events, params.invocationId);
+    if (!userMessage) {
+      throw new Error(`No user message available for resuming invocation: ${params.invocationId}`);
+    }
+
+    let invocationContext = this.createInvocationContext({ ...params, userContent: userMessage });
+    if (params.newMessage) {
+      const handledContext = await this.handleNewMessage({
+        newMessage: params.newMessage,
+        invocationContext,
+        stateDelta: params.stateDelta,
+      });
+      if (!handledContext) {
+        return undefined;
+      }
+      invocationContext = handledContext;
+    } else if (params.stateDelta) {
+      await this.appendStateDeltaEvent(invocationContext, params.stateDelta);
+      if (invocationContext.abortSignal?.aborted) {
+        return undefined;
+      }
+    }
+
+    invocationContext.populateInvocationAgentStates();
+
+    if (!Object.hasOwn(invocationContext.endOfAgents, this.agent.name)) {
+      invocationContext.agent = this.determineAgentForResumption(invocationContext.session, this.agent);
+      if (invocationContext.agent !== this.agent) {
+        restoreBranchFromHistory(invocationContext, invocationContext.agent, invocationContext.invocationId);
+      }
+    }
+    return invocationContext;
+  }
+
+  /** 第 28 回: 状態の変更だけを、中身の無い user の出来事で足す（本物の 706〜726 行） */
+  private async appendStateDeltaEvent(invocationContext: InvocationContext, stateDelta: Record<string, unknown>): Promise<void> {
+    await this.sessionService.appendEvent({
+      session: invocationContext.session,
+      event: createEvent({
+        invocationId: invocationContext.invocationId,
+        author: 'user',
+        actions: createEventActions({ stateDelta }),
+      }),
     });
   }
 
@@ -183,6 +289,23 @@ export class Runner {
   }): Promise<InvocationContext | undefined> {
     const { invocationContext, stateDelta } = params;
     let message = params.newMessage;
+
+    // 第 28 回: 同じ実行に、もう質問があるなら、2 つ目の質問は足さない。関数の返事は、足す（本物の 738〜762 行）
+    if (
+      getFunctionResponsesFromContent(message).length === 0 &&
+      findUserMessageForInvocation(invocationContext.session.events, invocationContext.invocationId)
+    ) {
+      logger.warn(
+        `Invocation ${invocationContext.invocationId} already has a user message; skipping duplicate user message append.`,
+      );
+      if (stateDelta) {
+        await this.appendStateDeltaEvent(invocationContext, stateDelta);
+        if (invocationContext.abortSignal?.aborted) {
+          return undefined;
+        }
+      }
+      return invocationContext;
+    }
 
     const pluginUserMessage = await this.pluginManager.runOnUserMessageCallback({
       userMessage: message,
@@ -298,7 +421,7 @@ export class Runner {
 
   /** 次に回すエージェントを決める（本物の 1338〜1347 行） */
   private determineAgentForResumption(session: Session, rootAgent: BaseAgent): BaseAgent {
-    return determineAgentForResumption(session, rootAgent);
+    return determineAgentForResumption(session, rootAgent, this.resumabilityConfig);
   }
 
   /** 1 回の実行の箱を作る（本物の 595〜649 行） */
@@ -340,6 +463,7 @@ export class Runner {
       actions: stateDelta ? createEventActions({ stateDelta }) : undefined,
       content: newMessage,
     });
+    stampEventBranchFromMatchingCall(invocationContext, event);
     await this.sessionService.appendEvent({
       session: invocationContext.session,
       event,
@@ -382,14 +506,175 @@ export class Runner {
   }
 }
 
+/** 箱を作る 2 つの関数に、共通で渡すもの */
+interface SetupContextParams {
+  session: Session;
+  runConfig: RunConfig;
+  invocationId?: string;
+  stateDelta?: Record<string, unknown>;
+  abortSignal?: AbortSignal;
+}
+
+/** 発言の中の、関数の返事を全部取り出す（本物の 1893〜1906 行） */
+function getFunctionResponsesFromContent(content?: Content): FunctionResponse[] {
+  return content?.parts?.flatMap((part) => part.functionResponse ?? []) ?? [];
+}
+
+/** 渡された実行の id と、返事から探した実行の id が違えば、警告する（使うのは、探した方） */
+function warnIfInvocationIdIgnored(invocationId: string | undefined, resolvedInvocationId: string | undefined): void {
+  if (invocationId && resolvedInvocationId && invocationId !== resolvedInvocationId) {
+    logger.warn(
+      `Provided invocationId ${invocationId} is ignored because newMessage has a function response with invocationId ${resolvedInvocationId}.`,
+    );
+  }
+}
+
+/**
+ * 第 28 回: 関数の返事の id と、セッションの関数呼び出しの id を合わせて、どの実行の続きかを探す（本物の 1916〜1982 行）。
+ * 見つからない・2 つ以上の実行にまたがるとき、strict なら投げ、そうでなければ undefined。
+ */
+function resolveInvocationIdFromFunctionResponses({
+  session,
+  newMessage,
+  strict,
+}: {
+  session: Session;
+  newMessage: Content;
+  strict: boolean;
+}): string | undefined {
+  const pendingIds = new Set(getFunctionResponsesFromContent(newMessage).flatMap((response) => response.id ?? []));
+  if (pendingIds.size === 0) {
+    return undefined;
+  }
+
+  const invocationIds = new Set<string>();
+  const missingInvocationIdCallIds: string[] = [];
+  for (let i = session.events.length - 1; i >= 0 && pendingIds.size > 0; i--) {
+    const event = session.events[i]!;
+    for (const functionCall of getFunctionCalls(event)) {
+      if (functionCall.id && pendingIds.has(functionCall.id)) {
+        if (event.invocationId) {
+          invocationIds.add(event.invocationId);
+        } else {
+          missingInvocationIdCallIds.push(functionCall.id);
+        }
+        pendingIds.delete(functionCall.id);
+      }
+    }
+  }
+
+  let problem: string | undefined;
+  if (pendingIds.size > 0) {
+    problem =
+      `Function call not found for function response IDs: ${[...pendingIds].join(', ')}. ` +
+      'Ensure each function response ID matches an existing function call in the session history.';
+  } else if (missingInvocationIdCallIds.length > 0) {
+    problem = `Function call event for function response IDs (${missingInvocationIdCallIds.join(', ')}) has no invocationId; cannot resolve a single invocation to resume.`;
+  } else if (invocationIds.size > 1) {
+    problem =
+      `Function responses resolve to multiple invocations: ${[...invocationIds].join(', ')}. ` +
+      'All function responses in a single message must belong to the same invocation.';
+  }
+  if (problem) {
+    if (strict) {
+      throw new Error(problem);
+    }
+    return undefined;
+  }
+  return invocationIds.values().next().value;
+}
+
+/** 第 28 回: どの実行の続きか。関数の返事なら、返事の id から探す。ふつうの文章なら、渡された id のまま（無ければ、新しい実行）（本物の 1988〜2025 行） */
+function resolveInvocationId({
+  session,
+  newMessage,
+  invocationId,
+}: {
+  session: Session;
+  newMessage: Content | undefined;
+  invocationId: string | undefined;
+}): string | undefined {
+  const functionResponses = getFunctionResponsesFromContent(newMessage);
+  if (!newMessage || functionResponses.length === 0) {
+    return invocationId;
+  }
+  if (functionResponses.some((response) => !response.id)) {
+    throw new Error('Function response id is required to resume an invocation.');
+  }
+
+  const resolvedInvocationId = resolveInvocationIdFromFunctionResponses({ session, newMessage, strict: true });
+  warnIfInvocationIdIgnored(invocationId, resolvedInvocationId);
+  return resolvedInvocationId ?? invocationId;
+}
+
+/** 第 28 回: その実行を始めた質問（関数の返事ではない、user の発言）を探す（本物の 2137〜2152 行） */
+function findUserMessageForInvocation(events: readonly Event[], invocationId: string): Content | undefined {
+  return events.find(
+    (event) =>
+      event.invocationId === invocationId &&
+      event.author === 'user' &&
+      event.content?.parts?.length &&
+      getFunctionResponses(event).length === 0,
+  )?.content;
+}
+
+/** 第 28 回: 関数の返事の出来事に、もとの呼び出しと同じ枝を付ける。2 つ以上の枝にまたがるなら、付けない（本物の 2161〜2197 行） */
+function stampEventBranchFromMatchingCall(invocationContext: InvocationContext, event: Event): void {
+  const invocationEvents = invocationContext.getEvents({ currentInvocation: true });
+  const matchedBranches = new Set<string | undefined>();
+  for (const response of getFunctionResponses(event)) {
+    const functionCallEvent = response.id ? findEventByFunctionCallId(invocationEvents, response.id) : undefined;
+    if (functionCallEvent) {
+      matchedBranches.add(functionCallEvent.branch);
+    }
+  }
+  if (matchedBranches.size === 1) {
+    event.branch = matchedBranches.values().next().value;
+  }
+}
+
+/** 第 28 回: 根でないエージェントから始めるとき、その人が前にいた枝に戻す（本物の 2238〜2273 行。本物は、道具の枝を飛ばす） */
+function restoreBranchFromHistory(invocationContext: InvocationContext, agent: BaseAgent, invocationId?: string): void {
+  const event = invocationContext.session.events.findLast(
+    (event) => event.branch && event.author === agent.name && (invocationId === undefined || event.invocationId === invocationId),
+  );
+  if (event) {
+    invocationContext.branch = event.branch;
+  }
+}
+
 /**
  * 第 14 回: 次の質問を、どのエージェントに回すか。出来事を後ろから見て、user でない、木の中のエージェントの出来事を探す。
  * 根なら根。根でなければ、isRoutableLlmAgent（自分と上の全員が LlmAgent で、親に戻れる）のときだけ、その人。どれでもなければ根。
  * 本物では runner/runner.ts の determineAgentForResumption（1619〜1723 行）。
- * 本物との違い: 本物の Case 1（最後の出来事が関数の結果なら、その関数を呼んだエージェント。再開のため。1624〜1680 行）は作っていない。
- * 本物は、中止の出来事も飛ばす（1696 行）。係の進み具合だけの出来事は、第 27 回から飛ばす（1697 行）。
+ * 第 28 回: その前に、最後の出来事が関数の返事なら、その関数を呼んだエージェントを選ぶ（Case 1。1624〜1680 行）。答えを待っているのは、その人だから。
+ *   user が送った返事なら、いつでも。エージェントが書いた結果なら、isResumable のときだけ。
+ * 本物は、中止の出来事も飛ばす（1649・1696 行）。係の進み具合だけの出来事は、第 27 回から飛ばす（1697 行）。
  */
-export function determineAgentForResumption(session: Session, rootAgent: BaseAgent): BaseAgent {
+export function determineAgentForResumption(
+  session: Session,
+  rootAgent: BaseAgent,
+  resumabilityConfig?: ResumabilityConfig,
+): BaseAgent {
+  // Case 1: 最後の出来事が関数の返事なら、その関数を呼んだエージェント
+  const lastIndex = session.events.findLastIndex((event) => !isContentlessUserEvent(event));
+  const effectiveEvents = session.events.slice(0, lastIndex + 1);
+  const functionCallEvent = findMatchingFunctionCall(effectiveEvents);
+  const isResumable = Boolean(resumabilityConfig?.isResumable);
+  if (functionCallEvent?.author && (isResumable || effectiveEvents.at(-1)?.author === 'user')) {
+    const conflictingAuthors = getConflictingFunctionResponseAuthors(effectiveEvents);
+    if (conflictingAuthors && isResumable) {
+      throw new Error(
+        'Function responses in the last event resolve to function calls from more than one agent ' +
+          `(at least "${conflictingAuthors[0]}" and "${conflictingAuthors[1]}"); cannot determine a single agent to resume.`,
+      );
+    }
+    const resumedAgent = conflictingAuthors ? undefined : rootAgent.findAgent(functionCallEvent.author);
+    if (resumedAgent) {
+      return resumedAgent;
+    }
+  }
+
   // Case 2: 後ろから見て、最後に話した、移せるエージェント
   for (let i = session.events.length - 1; i >= 0; i--) {
     const event = session.events[i]!;

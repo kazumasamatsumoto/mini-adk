@@ -48,7 +48,8 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep24` | 第 24 回 ReflectAndRetryToolPlugin | 失敗した道具を、理由と助言を付けてモデルにやり直させるプラグイン `ReflectAndRetryToolPlugin`（`maxRetries`・`throwExceptionIfRetryExceeded`・`trackingScope`・`reflectionGuidance`・`retryExceededGuidance`・`extractErrorFromResult`・`getScopeKey`）・失敗を数える `ScopedFailureTracker`・`TrackingScope` と `resolveScopeKey`・印の `REFLECT_AND_RETRY_RESPONSE_TYPE`・その印を失敗と見なす `classifyToolResultError` の決まり・`getErrorMessage`・`describeValueType` |
 | `ep25` | 第 25 回 プラグインの残り | 全部のエージェントに同じ指示を足すプラグイン `GlobalInstructionPlugin`（文字なら `{key}` を埋め、関数なら返した文をそのまま使う）。ほかの 3 つ（`ContextFilterPlugin`・`ToolCallIntegrityPlugin`・`SecurityPlugin`）は、本物を読んだだけで、作っていない |
 | `ep26` | 第 26 回 長く走るツール | 答えがすぐには出ない仕事を頼む `LongRunningFunctionTool`（説明の後ろに「途中の状態が返ったら、もう一度呼ばないで」の文を足す）・`BaseTool.isLongRunning`・呼び出しの id を集める `getLongRunningFunctionCalls`・関数呼び出しの `Event` に付く `longRunningToolIds`・長く走る道具が何も返さなければ、結果の出来事を作らない `handleFunctionCallsAsync` |
-| `ep27` | 第 27 回 途中で止める | 答えを待つ間は止まるための設定 `ResumabilityConfig`（`Runner`・`InMemoryRunner` の `resumabilityConfig`）と `createResumabilityConfig`・答えの出ていない呼び出しを一歩の間覚える `PauseTracker`・`InvocationContext` の `isResumable`・`getUnresolvedLongRunningCallIds`・`shouldPauseInvocation`・`setAgentState`・係の進み具合を出来事に残す `EventActions.agentState`・`endOfAgent` と `createAgentStateEvent`・`LlmAgent`・`SequentialAgent`・`LoopAgent`・`ParallelAgent` が止まる所。**止まる所と残すものだけで、続きから動かす所はまだ無い** |
+| `ep27` | 第 27 回 途中で止める | 答えを待つ間は止まるための設定 `ResumabilityConfig`（`Runner`・`InMemoryRunner` の `resumabilityConfig`）と `createResumabilityConfig`・答えの出ていない呼び出しを一歩の間覚える `PauseTracker`・`InvocationContext` の `isResumable`・`getUnresolvedLongRunningCallIds`・`shouldPauseInvocation`・`setAgentState`・係の進み具合を出来事に残す `EventActions.agentState`・`endOfAgent` と `createAgentStateEvent`・`LlmAgent`・`SequentialAgent`・`LoopAgent`・`ParallelAgent` が止まる所。**止まる所と残すものだけ。続きから動かす所は第 28 回** |
+| `ep28` | 第 28 回 続きから動かす | 待っていた関数の返事を渡すと、同じ実行の続きが動く `Runner.runAsync`（返事の id から実行の id を探す `resolveInvocationId`・続きの箱を作る `setupContextForResumedInvocation`・返事を、呼び出したエージェントに届ける `determineAgentForResumption` の Case 1）・`findEventByFunctionCallId` と `findMatchingFunctionCall`・`InvocationContext` の `populateInvocationAgentStates` と `getEvents`・`hasPausedTrailingEvent`・`isLastBranchEventPaused`・`BaseAgent.loadAgentState`・`SequentialAgent`・`LoopAgent`・`ParallelAgent`・`LlmAgent` が、控えた所から始める所・途中の状態を、あとの返事で置き換える `getContents` |
 
 第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
@@ -361,7 +362,7 @@ mini-adk にはまだ `Runner` が無いので（第 10 回）、実行例 `exam
 - 状態の決まり（`app:`・`user:`・`temp:` で始まる項目と、`appState`・`userState`・`mergeStates`）は第 11 回です。第 9 回の時点では `actions.stateDelta` を、そのまま `session.state` に書きます
   （本物は `defineStateProperty` で書き、`__proto__` という名前の項目も安全に扱います。mini-adk はふつうの代入です）。
 - 出来事にまだ `partial` が無いので（第 17 回）、`appendEvent` の最初の `if (event.partial) return event;` がありません。
-- `getContents` は、枝（`branch`）・ほかのエージェントの発言の書き直し・関数の結果の並べ直し・`adk-` の id の取り外しをしません。
+- `getContents` は、枝（`branch`）・ほかのエージェントの発言の書き直し・関数の結果の並べ直し・`adk-` の id の取り外しをしません（並べ直しは第 28 回で足しました）。
 - 警告は `console.warn` です（本物は `logger.warn`）。
 - 本物と同じく、同じ `sessionId` でもう一度 `createSession` すると、しまってあるものを黙って置き換えます（エラーにしません）。
 
@@ -599,7 +600,7 @@ mini-adk にはまだ `Runner` が無いので（第 10 回）、実行例 `exam
 - 本物の `LlmAgent` は、依頼を組み立てる係を列（`requestProcessors`）で持ち、移す係は列の最後に入ります。親にも兄弟にも移さず子もいないときは、列に入れません（1231〜1238 行。入れても相手は 0 人なので、足すものは同じく無い）。mini-adk は `runOneStepAsync` が毎回直に呼びます。
 - 本物は、係が出した出来事の `transferToAgent` でも移ります（2533〜2551 行。止めた実行の再開のため）。mini-adk は、関数の結果の出来事だけです。
 - 本物は、自分の出来事かどうかを枝（`branch`）でも見ます（`isOwnBranchEvent`）。mini-adk には枝が無いので、`author` だけで見ます。
-- `determineAgentForResumption` の Case 1（最後の出来事が関数の結果なら、それを頼んだエージェント。再開のため）は作っていません。
+- `determineAgentForResumption` の Case 1（最後の出来事が関数の結果なら、それを頼んだエージェント。再開のため）は、`ep14` の時点では作っていません（第 28 回で足しました）。
 - `getContents` は、考えた過程（`thought`）の `Part` や、画像などの `Part` を見分けません。
 
 作らなかったもの: エージェントの前後のコールバック（`beforeAgentCallback`・`afterAgentCallback`）、`clone`、声の会話（`runLive`）、
@@ -1221,7 +1222,7 @@ new InMemoryRunner({ agent, resumabilityConfig: createResumabilityConfig({ isRes
 - **「止まった」という印は、どこにも書かれません。** 答えの出ていない呼び出しが残っていて、`endOfAgent` が無い。それが、止まっているということです。
 - **印を見た瞬間には止まりません。** 同時に頼まれた、すぐ終わる道具は動き、その結果も残ります。
 - `Session` が残るのは、しまう係が覚えている間だけです。`InMemorySessionService` なら、プログラムを終えれば消えます。
-- **止まった後に答えを届けて、続きから動かす所は、まだ作っていません。**
+- 止まった後に答えを届けて、続きから動かす所は、`ep27` の時点ではまだありません（第 28 回で足しました）。
 
 | ファイル | 中身 | 本物であたる所（adk-js/） |
 |---|---|---|
@@ -1237,9 +1238,68 @@ new InMemoryRunner({ agent, resumabilityConfig: createResumabilityConfig({ isRes
 
 本物との違い:
 
-- 続きから動かす側（`setupContextForResumedInvocation`・`populateInvocationAgentStates`・`loadAgentState`・`hasPausedTrailingEvent`・`isLastBranchEventPaused`）は作っていません。
+- 続きから動かす側（`setupContextForResumedInvocation`・`populateInvocationAgentStates`・`loadAgentState`・`hasPausedTrailingEvent`・`isLastBranchEventPaused`）は、`ep27` の時点では作っていません（第 28 回で足しました）。
 - 本物には、止まる道がほかにもあります。道具を動かす前の確認の頼みと `runConfig.pauseOnToolCalls` は、`endInvocation` を立てて止めます（`agents/llm_agent.ts` 2973・2890 行）。mini-adk には、どちらもありません。
 - 本物の `PauseTracker` は、ワークフローの部品（`NodeTool`）がその場で答えたものを外します。mini-adk には、まだワークフローがありません。
+
+### 第 28 回 続きから動かす（`ep28`）
+
+止まった後で、待っていた返事が届いたら、同じ `runAsync` に渡します。新しい入口はありません。
+返事は、ただの文章ではなく、**待っている呼び出しと同じ id を持った、関数の返事**（`functionResponse`）の形にします。
+
+```ts
+runner.runAsync({
+  userId, sessionId,
+  newMessage: { role: 'user', parts: [{ functionResponse: { id: call.id, name: call.name, response: { status: '承認' } } }] },
+});
+```
+
+続きが動くまでの道（行は本物の `core/src/`。`isResumable: true` のとき）:
+
+1. **どの実行の続きか**: `runner/runner.ts` 526 行の `resolveInvocationId` → 2010 行 → `resolveInvocationIdFromFunctionResponses`（1916 行）。返事の id と同じ id の関数呼び出しを、後ろから探し（1937〜1948 行）、その出来事の `invocationId` を返す（1981 行）。見つからなければ投げる（1958 行）。
+2. **返事を Session に足す**: 549 行の `setupContextForResumedInvocation`（850 行）→ 同じ実行の id で箱を作り（874 行）、885 行の `handleNewMessage` → 780 行の `appendNewMessageToSession` → 700 行の `appendEvent`。
+3. **控えを組み立て直す**: 907 行の `populateInvocationAgentStates` → `agents/invocation_context.ts` 608 行。Session の出来事を前から読み、「誰の番か」（622〜628 行）と「終わったか」（619〜621 行）を箱に戻す。
+4. **根から回す**: 根の係の控えがあれば、根のまま（911 行）。なければ、返事の相手を探す（913 行）。もう「終わった」と書かれていれば、何も動かさない（571〜577 行）。
+5. **控えた子から始める**: `agents/sequential_agent.ts` 100 行の `loadAgentState` → 101 行の `getStartIndex`（159 行）→ 104 行の `for` が、その番号から始まる。控えを取り直すのは、続きの子が終わってから（110 行）。
+6. **モデルに見せる**: `agents/processors/content_processor_utils.ts` 98 行 → `rearrangeEventsForLatestFunctionResponse`（715 行）→ 817 行の `mergeFunctionResponseEvents`（663 行）。同じ id の「承認待ち」は、届いた返事で置き換える（695 行）。
+
+渡し方で、起きることが変わります:
+
+| 渡したもの | 起きること |
+|---|---|
+| 待っている呼び出しと同じ id の、関数の返事 | 同じ実行の続きが動く |
+| ただの文章（「承認します」） | 新しい実行になる。`SequentialAgent` なら、1 人目から |
+| 知らない id の返事 | エラーを投げる。Session にも足さない |
+| 2 つ頼んだうちの、1 つだけの返事 | Session に足すだけ。モデルは呼ばれない。そろったら動く |
+| もう終わった実行への、同じ返事 | Session に足すだけ。何も動かない |
+| `invocationId` だけ（返事なし） | 答えの無い呼び出しがあれば、止まったまま |
+
+設定（`resumabilityConfig`）が無くても、返事は、その関数を呼んだエージェントに届きます（`runner/runner.ts` 1654・1670 行）。
+ただし動くのはその 1 人だけで、`SequentialAgent` の次の子へは進みません（`npm run ep28 -- team off`）。
+
+- **`Runner` は、返事の中身を見ません。** 「却下」でも続きは動き、次の係の番が来ます。注文してよいかは、次の係（の指示文か、道具の中）で確かめます。
+- エージェントも `Runner` も、作り直してかまいません。続きに要るのは、`Session` の出来事だけです（`npm run ep28 -- fresh`）。
+- 続きから始まるのは、係の番と、モデルを呼ぶ所からです。道具の途中の行に戻るわけではありません。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/runner/runner.ts` | どの実行の続きかを探し、返事を足し、続きの箱を作る。返事を、呼び出したエージェントに届ける | `core/src/runner/runner.ts` 450〜578・728〜927・1619〜1680・1893〜2025・2137〜2197・2238〜2273 行 |
+| `src/agents/functions.ts` | 返事と、もとの呼び出しを合わせる | `core/src/agents/functions.ts` 1256〜1390 行 |
+| `src/agents/invocation_context.ts` | 控えの組み立て直し・答えの無い呼び出しが残っているか | `core/src/agents/invocation_context.ts` 608〜672・789〜848・1120〜1346 行 |
+| `src/agents/base_agent.ts` | `loadAgentState` | `core/src/agents/base_agent.ts` 219〜236 行 |
+| `src/agents/sequential_agent.ts`・`loop_agent.ts`・`parallel_agent.ts` | 控えた所から始める | 同じ名前のファイルの `runAsyncImpl` |
+| `src/agents/llm_agent.ts` | 答えが無ければモデルを呼ばない・移した先の続きを回す | `core/src/agents/llm_agent.ts` 1626〜1690・1729・2483〜2495・3007〜3088 行 |
+| `src/agents/processors/content_processor_utils.ts` | 返事を、もとの呼び出しの後ろに並べる | `core/src/agents/processors/content_processor_utils.ts` 663〜901 行 |
+| `examples/ep28.ts` | 実行例（`npm run ep28 -- reply`・`model`・`text`・`team`・`team off`・`session`・`fresh`・`two`・`twice`・`wrong`・`claude yes`・`claude no`）。課長の返事は、どれも台本 | — |
+| `test/ep28_resume.test.ts` | 上の動きのテスト 48 個 | `core/test/runner/resume_invocation_test.ts`・`runner_test.ts`・`core/test/agents/resumable_llm_agent_test.ts`・`sequential_agent_test.ts`・`loop_agent_test.ts`・`parallel_agent_test.ts` の同じ場合に合わせた |
+
+本物との違い:
+
+- 本物は、頼んだのに動かなかった道具（途中で落ちたとき）を、続きで動かし直します（`agents/llm_agent.ts` 2695〜2717 行）。mini-adk にはありません。
+- 道具の確認の頼み（`adk_request_confirmation`）・入力の頼み（`adk_request_input`）に、ただの文章で答える道（`runner/runner.ts` 2032〜2132 行の `isPlainTextResumeReply`）は作っていません。その頼み自体が、まだ無いためです。
+- 中止の出来事・ワークフローの部品（`NodeTool`）の場合分けは、mini-adk には無いので省いています。
+- 第 10 回の「`newMessage` が無ければ投げる」のエラーの文は、本物と同じ「newMessage か invocationId のどちらかが要る」に変わりました。
+- `tsconfig.json` の `target` を ES2023 にしました（`findLast`・`findLastIndex`・`toReversed` を使うため）。
 
 ## 使い方
 
@@ -1274,6 +1334,7 @@ $ npm run ep24 -- retry     # 第 24 回の実行例（ReflectAndRetryToolPlugin
 $ npm run ep25 -- global    # 第 25 回の実行例（GlobalInstructionPlugin。plain・func・missing・log first・log last も claude を呼ばない。claude は 2 回起動する）
 $ npm run ep26 -- long      # 第 26 回の実行例（長く走る道具。declare・plain・silent・mixed・screen も claude を呼ばない。claude は 3〜4 回起動する）
 $ npm run ep27 -- team on   # 第 27 回の実行例（途中で止める。silent・pending・team・session・finish・after も claude を呼ばない。claude は 1〜2 回起動する）
+$ npm run ep28 -- team      # 第 28 回の実行例（続きから動かす。reply・model・text・team off・session・fresh・two・twice・wrong も claude を呼ばない。claude yes・claude no は 3〜4 回起動する）
 ```
 
 ## 作り
@@ -1291,7 +1352,7 @@ $ npm run ep27 -- team on   # 第 27 回の実行例（途中で止める。sile
 - `src/utils/` … 小さな道具の関数（枝を比べる `isSegmentPrefix`。第 15 回から。細切れを束ねる `StreamingResponseAggregator`。第 17 回から。エージェントのファイルを読む `AgentFile` と、ファイルの読み書き。第 18 回から。記録を書く先 `logger`。第 23 回から）。
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
 - `src/plugins/` … プラグインの形（`BasePlugin`。第 21 回から）と、登録したプラグインを順に呼ぶ `PluginManager`（第 22 回から）。ログを取る `LoggingPlugin`（第 23 回から）。失敗した道具をやり直させる `ReflectAndRetryToolPlugin`（第 24 回から）。全部のエージェントに同じ指示を足す `GlobalInstructionPlugin`（第 25 回から）。
-- `src/apps/` … 実行の設定。答えを待つ間は止まる `ResumabilityConfig`（第 27 回から）。
+- `src/apps/` … 実行の設定。答えを待つ間は止まり、返事で続きから動く `ResumabilityConfig`（第 27 回・第 28 回）。
 - `src/cli_entrypoint.ts` と `src/cli/` … 端末から動かす `run` コマンド（第 18 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
 - `examples/` … 回ごとの実行例。

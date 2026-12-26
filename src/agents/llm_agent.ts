@@ -46,12 +46,23 @@
 //
 // 第 27 回: 答えの出ていない長く走る道具の呼び出しがあれば、一歩の終わりでループを抜ける（runAsyncImpl の PauseTracker。本物の 1702・1725〜1741・1756〜1766 行）。
 // 効くのは、Runner に resumabilityConfig を渡したときだけ。最後まで終わったら「終わった」（endOfAgent）の出来事を流し、止まっただけなら流さない。
-// 本物は、前の実行の続きから始めたときのために、セッションに残った出来事も見る（1729 行の hasPausedTrailingEvent）。mini-adk は、まだ見ない。
+//
+// 第 28 回: 止まった実行の続きから動かす。まだ答えの無い呼び出しがセッションに残っていれば、モデルを呼ばずに待ち続ける（runOneStepAsync の頭と、
+// runAsyncImpl の hasPausedTrailingEvent。本物の 2483〜2495・1729 行）。前の実行でほかの係に移していたら、その係の続きを回す（getSubagentToResume。1626〜1690・3007〜3088 行）。
+// 本物との違い: 本物は、頼んだのに動かなかった道具（途中で落ちたとき）を、続きで動かし直す（2695〜2717 行）。mini-adk は作っていない。
 import type { Content } from '../genai_types.ts';
 import { BaseAgent } from './base_agent.ts';
 import type { BaseAgentConfig } from './base_agent.ts';
-import { getLongRunningFunctionCalls, handleFunctionCallsAsync } from './functions.ts';
-import { createEvent, createNewEventId, getFunctionCalls, isFinalResponse, populateClientFunctionCallId } from '../events/event.ts';
+import { findMatchingFunctionCall, getLongRunningFunctionCalls, handleFunctionCallsAsync } from './functions.ts';
+import {
+  createEvent,
+  createNewEventId,
+  getFunctionCalls,
+  getFunctionResponses,
+  isContentlessUserEvent,
+  isFinalResponse,
+  populateClientFunctionCallId,
+} from '../events/event.ts';
 import type { Event } from '../events/event.ts';
 import type { BaseLlm } from '../models/base_llm.ts';
 import { appendInstructions } from '../models/llm_request.ts';
@@ -59,7 +70,15 @@ import type { LlmRequest } from '../models/llm_request.ts';
 import type { LlmResponse } from '../models/llm_response.ts';
 import type { BaseTool } from '../tools/base_tool.ts';
 import { Context } from './context.ts';
-import { InvocationContext, PauseTracker, newInvocationContextId, requireAgent } from './invocation_context.ts';
+import {
+  InvocationContext,
+  PauseTracker,
+  hasPausedTrailingEvent,
+  isLastBranchEventPaused,
+  newInvocationContextId,
+  requireAgent,
+} from './invocation_context.ts';
+import type { BaseAgentState } from './invocation_context.ts';
 import { AGENT_TRANSFER_LLM_REQUEST_PROCESSOR, getTransferTargets } from './processors/agent_transfer_llm_request_processor.ts';
 import { getContents } from './processors/content_processor_utils.ts';
 import { processAgentInstruction } from './processors/instructions_llm_request_processor.ts';
@@ -272,6 +291,14 @@ export class LlmAgent extends BaseAgent {
 
   /** ループ。一歩（モデルを 1 回呼ぶ）ずつ進み、最後の出来事が「最後の答え」なら止まる */
   protected override async *runAsyncImpl(context: InvocationContext): AsyncGenerator<Event, void, void> {
+    // 第 28 回: 控えがあれば、続き。ほかの係に移した後で止まっていたなら、その係の続きを回す
+    const agentState = this.loadAgentState(context);
+    const agentToTransfer = agentState && this.getSubagentToResume(context);
+    if (agentToTransfer) {
+      yield* this.resumeSubagent(context, agentToTransfer, agentState);
+      return;
+    }
+
     let paused = false;
     while (true) {
       if (context.abortSignal?.aborted) {
@@ -296,11 +323,13 @@ export class LlmAgent extends BaseAgent {
         yield event;
       }
 
-      if (pauseTracker.shouldPause) {
+      // 第 28 回: セッションに残った呼び出しにも、答えが無いものがあるか（続きから始めて、何も流さなかったとき）
+      const trailingPaused = hasPausedTrailingEvent(context);
+      if (pauseTracker.shouldPause || trailingPaused) {
         paused = true;
       }
 
-      if (!lastEvent || context.endInvocation || pauseTracker.shouldPause) {
+      if (!lastEvent || context.endInvocation || pauseTracker.shouldPause || trailingPaused) {
         break;
       }
 
@@ -327,6 +356,87 @@ export class LlmAgent extends BaseAgent {
     }
   }
 
+  /**
+   * 第 28 回: 前の実行で移した先の係を、同じ箱で続きから回す（本物の 1629〜1688 行）。
+   * 相手がまた止まったら、自分の控えを戻して止まる。最後まで終わったら、自分も「終わった」と書く。
+   */
+  private async *resumeSubagent(
+    context: InvocationContext,
+    agentToTransfer: BaseAgent,
+    agentState: BaseAgentState,
+  ): AsyncGenerator<Event, void, void> {
+    const pauseTracker = new PauseTracker();
+    // 相手が自分に移し戻してきたら、ふつうのループを回せるように、いったん控えを消す
+    context.setAgentState(this.name);
+    for await (const event of agentToTransfer.runAsync(context)) {
+      if (context.abortSignal?.aborted) {
+        return;
+      }
+      pauseTracker.observe(context, event);
+      yield event;
+      if (context.abortSignal?.aborted) {
+        return;
+      }
+    }
+
+    const ended = (name: string) => Object.hasOwn(context.endOfAgents, name) && context.endOfAgents[name];
+    if (pauseTracker.shouldPause || (!ended(agentToTransfer.name) && isLastBranchEventPaused(context))) {
+      if (!Object.hasOwn(context.agentStates, this.name) && !ended(this.name)) {
+        context.setAgentState(this.name, { agentState });
+      }
+      return;
+    }
+
+    if (context.isResumable && !ended(this.name)) {
+      context.setAgentState(this.name, { endOfAgent: true });
+      yield this.createAgentStateEvent(context);
+    }
+  }
+
+  /** 第 28 回: 続きを回す相手。自分の呼び出しへの返事が届いたのなら、自分（undefined）。前に移した記録があれば、その相手（本物の 3007〜3063 行） */
+  private getSubagentToResume(context: InvocationContext): BaseAgent | undefined {
+    const events = context.getEvents({ currentInvocation: true, currentBranch: true });
+    const lastEvent = events.findLast((event) => !isContentlessUserEvent(event));
+    if (!lastEvent) {
+      return undefined;
+    }
+
+    if (lastEvent.author === this.name) {
+      return this.getTransferToAgentOrNone(context, lastEvent);
+    }
+
+    if (lastEvent.author === 'user' && getFunctionResponses(lastEvent).length > 0) {
+      const functionCallEvent = findMatchingFunctionCall(context.getEvents({ currentInvocation: true }), lastEvent);
+      if (!functionCallEvent) {
+        throw new Error(`No agent to transfer to for resuming agent from function response ${this.name}`);
+      }
+      if (functionCallEvent.author === this.name) {
+        return undefined;
+      }
+    }
+
+    for (const event of events.toReversed()) {
+      if (event.actions.transferToAgent === this.name) {
+        return undefined;
+      }
+      const agent = this.getTransferToAgentOrNone(context, event);
+      if (agent) {
+        return agent;
+      }
+    }
+    return undefined;
+  }
+
+  /** 自分が transfer_to_agent で移した出来事なら、その相手（本物の 3065〜3088 行） */
+  private getTransferToAgentOrNone(context: InvocationContext, event: Event): BaseAgent | undefined {
+    const targetAgent = event.actions.transferToAgent;
+    if (targetAgent === undefined || event.author !== this.name || targetAgent === this.name) {
+      return undefined;
+    }
+    const transferred = getFunctionResponses(event).some((response) => response.name === 'transfer_to_agent');
+    return transferred ? this.getAgentByName(context, targetAgent) : undefined;
+  }
+
   /** outputKey があれば、最後の答えの文章を、出来事の stateDelta に書く。state に移すのは appendEvent（本物の 1484〜1586 行） */
   private maybeSaveOutputToState(event: Event): void {
     if (!this.outputKey || !isFinalResponse(event)) {
@@ -341,6 +451,11 @@ export class LlmAgent extends BaseAgent {
 
   /** 一歩。依頼を組み立て、モデルを 1 回呼び、返事を出来事にし、関数呼び出しがあれば道具を動かす */
   private async *runOneStepAsync(invocationContext: InvocationContext): AsyncGenerator<Event, void, void> {
+    // 第 28 回: まだ答えの無い呼び出しが残っていれば、モデルを呼ばない（本物の 2483〜2495・2562〜2567 行）
+    if (hasPausedTrailingEvent(invocationContext)) {
+      return;
+    }
+
     // 一歩ごとに、依頼を新しく作る（本物も 2497〜2501 行で毎回作る）
     // contents は、セッションの出来事の列から組み直す（本物の CONTENT_REQUEST_PROCESSOR）
     const llmRequest: LlmRequest = {

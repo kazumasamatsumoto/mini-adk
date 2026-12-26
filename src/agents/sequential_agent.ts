@@ -6,13 +6,16 @@
 // 第 27 回: 子が答えを待って止まったら、次の子に進まない（PauseTracker。本物の 126・132・143〜148 行）。
 //   子を回す前に「今は誰の番か」（currentSubAgent）を、全部終わったら「終わった」を、出来事にして流す（111〜117・153〜156 行）。
 //
-// 本物との違い: 本物は、止まった実行の続きを、控えた子から始める所（loadAgentState・getStartIndex・isLastBranchEventPaused）と、
-// 声の会話（runLiveImpl。子に task_completed の道具を足す）も持つ。mini-adk は、前から順に回すだけ。
+// 第 28 回: 控え（currentSubAgent）があれば、その子から始める（loadAgentState・getStartIndex。100〜103・159〜178 行）。
+//   続きの子が、まだ答えを待っているなら（isLastBranchEventPaused。145 行）、次の子に進まない。
+//
+// 本物との違い: 本物は、声の会話（runLiveImpl。子に task_completed の道具を足す）も持つ。
 // 本物の v2.6.0 では、このクラスに @deprecated が付いている（78〜86 行。Workflow を使うように、と書いてある）。
 import type { Event } from '../events/event.ts';
 import { BaseAgent } from './base_agent.ts';
-import { PauseTracker } from './invocation_context.ts';
-import type { InvocationContext } from './invocation_context.ts';
+import { PauseTracker, isLastBranchEventPaused } from './invocation_context.ts';
+import type { BaseAgentState, InvocationContext } from './invocation_context.ts';
+import { logger } from '../utils/logger.ts';
 
 /** SequentialAgent の進み具合の控え（本物の 24〜27 行） */
 export interface SequentialAgentState {
@@ -26,6 +29,13 @@ export function createSequentialAgentState(params: Partial<SequentialAgentState>
     currentSubAgent: '',
     ...params,
   };
+}
+
+/** 第 28 回: 出来事から読んだ控えを、SequentialAgentState の形に整える（本物の 44〜49 行） */
+function parseSequentialAgentState(raw: BaseAgentState): SequentialAgentState {
+  return createSequentialAgentState({
+    currentSubAgent: typeof raw['currentSubAgent'] === 'string' ? raw['currentSubAgent'] : '',
+  });
 }
 
 /** SequentialAgent に付ける印（本物の 57〜59 行） */
@@ -50,22 +60,32 @@ export class SequentialAgent extends BaseAgent {
       return;
     }
 
-    for (let i = 0; i < this.subAgents.length; i++) {
+    // 第 28 回: 控えがあれば、続き。控えた子から始める
+    const agentState = this.loadAgentState(context, parseSequentialAgentState);
+    const startIndex = this.getStartIndex(agentState);
+
+    let resumingSubAgent = agentState !== undefined;
+    for (let i = startIndex; i < this.subAgents.length; i++) {
       if (context.abortSignal?.aborted) {
         return;
       }
 
       const subAgent = this.subAgents[i]!;
-      // 第 27 回: 子を回す前に、「今は誰の番か」を控える
-      if (context.isResumable) {
-        context.setAgentState(this.name, { agentState: createSequentialAgentState({ currentSubAgent: subAgent.name }) });
-        yield this.createAgentStateEvent(context);
-        if (context.abortSignal?.aborted) {
-          return;
+      // 続きの子は、控えを消さずに、そのまま回す
+      if (!resumingSubAgent) {
+        // 第 27 回: 子を回す前に、「今は誰の番か」を控える
+        if (context.isResumable) {
+          context.setAgentState(this.name, {
+            agentState: createSequentialAgentState({ currentSubAgent: subAgent.name }),
+          });
+          yield this.createAgentStateEvent(context);
+          if (context.abortSignal?.aborted) {
+            return;
+          }
         }
+        context.setAgentState(subAgent.name);
+        context.resetSubAgentStates(subAgent.name);
       }
-      context.setAgentState(subAgent.name);
-      context.resetSubAgentStates(subAgent.name);
 
       const pauseTracker = new PauseTracker();
       // 子の runAsync に、自分の箱をそのまま渡す。子の出来事は、受け取るたびにそのまま流す
@@ -82,15 +102,39 @@ export class SequentialAgent extends BaseAgent {
         }
       }
 
-      // 第 27 回: 子が答えを待っているなら、次の子に進まずに終わる
-      if (pauseTracker.shouldPause) {
+      // 第 27 回: 子が答えを待っているなら、次の子に進まずに終わる。第 28 回: 続きから動かした子が、何も流さずに待ち続けているときも
+      const subAgentEnded =
+        Object.hasOwn(context.endOfAgents, subAgent.name) && context.endOfAgents[subAgent.name];
+      if (pauseTracker.shouldPause || (!subAgentEnded && isLastBranchEventPaused(context))) {
         return;
       }
+
+      resumingSubAgent = false;
     }
 
     if (context.isResumable && !context.abortSignal?.aborted) {
       context.setAgentState(this.name, { endOfAgent: true });
       yield this.createAgentStateEvent(context);
     }
+  }
+  /** 第 28 回: 何番目の子から始めるか。控えが無ければ 0。控えの子がもういなければ、警告して 0（本物の 159〜178 行） */
+  private getStartIndex(agentState?: SequentialAgentState): number {
+    if (!agentState) {
+      return 0;
+    }
+
+    if (!agentState.currentSubAgent) {
+      return this.subAgents.length;
+    }
+
+    const index = this.subAgents.findIndex((subAgent) => subAgent.name === agentState.currentSubAgent);
+    if (index === -1) {
+      logger.warn(
+        `Sub-agent ${agentState.currentSubAgent} was removed so the agent name is not found. ` +
+          'Restarting from the beginning.',
+      );
+      return 0;
+    }
+    return index;
   }
 }

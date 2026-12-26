@@ -90,11 +90,11 @@ describe('Runner.runAsync（セッションを取り出す）', () => {
     expect(stored?.events.map((e) => e.author)).toEqual(['user', 'memo_agent']);
   });
 
-  test('newMessage が無ければ投げる（再開は作っていない）', async () => {
+  test('newMessage も invocationId も無ければ投げる', async () => {
     const { sessionService, runner } = makeRunner([textOf('はい')]);
     await sessionService.createSession(KEY);
     await expect(collect(runner.runAsync({ userId: 'u1', sessionId: 's1' }))).rejects.toThrow(
-      'Running an agent requires a newMessage',
+      'Running an agent requires either a newMessage or an invocationId',
     );
   });
 

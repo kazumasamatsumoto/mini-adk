@@ -4,6 +4,7 @@
 // 本物では adk-js/core/src/events/event.ts の interface Event（76〜159 行）・createEvent（174〜186 行）・
 // isFinalResponse（191〜207 行）・getFunctionCalls（212〜223 行）・populateClientFunctionCallId（237〜243 行）・
 // getFunctionResponses（248〜259 行）・createNewEventId（372〜387 行）。
+// 第 28 回: 中身の無い user の出来事を見分ける isContentlessUserEvent（267〜269 行）を足した。
 import { randomUUID } from 'node:crypto';
 import type { FunctionCall, FunctionResponse } from '../genai_types.ts';
 import type { LlmResponse } from '../models/llm_response.ts';
@@ -107,6 +108,11 @@ export function getFunctionResponses(event: Event): FunctionResponse[] {
     }
   }
   return funcResponses;
+}
+
+/** 第 28 回: 中身の無い、user の出来事か（状態の変更だけを足したもの）。続きから動かすとき、「最後の発言」に数えない */
+export function isContentlessUserEvent(event: Event): boolean {
+  return event.author === 'user' && !event.content?.parts?.length;
 }
 
 /** 本物と同じ、手元で付ける id の頭 */

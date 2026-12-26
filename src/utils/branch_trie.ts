@@ -14,3 +14,8 @@ export function isSegmentPrefix(currentBranch: string, targetBranch: string): bo
     (!!currentBranch && currentBranch.startsWith(`${targetBranch}.`))
   );
 }
+
+/** 第 28 回: branch が、ancestor より下の枝か（同じ枝は含まない）。ancestor が無ければ根なので、枝の付いたものは全部下。本物の workflow/branch_path.ts の isDescendantOf（52〜57 行） */
+export function isDescendantBranch(branch: string | undefined, ancestor: string | undefined): boolean {
+  return Boolean(branch) && branch !== ancestor && isSegmentPrefix(branch!, ancestor ?? '');
+}

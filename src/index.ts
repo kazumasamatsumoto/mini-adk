@@ -194,3 +194,6 @@ export { createSequentialAgentState } from './agents/sequential_agent.ts';
 export type { SequentialAgentState } from './agents/sequential_agent.ts';
 export { createLoopAgentState } from './agents/loop_agent.ts';
 export type { LoopAgentState } from './agents/loop_agent.ts';
+
+// 第 28 回: 続きから動かす。入口は同じ Runner.runAsync（newMessage に、待っていた関数の返事を入れる）。返事と、もとの呼び出しを合わせる関数
+export { findEventByFunctionCallId, findMatchingFunctionCall } from './agents/functions.ts';

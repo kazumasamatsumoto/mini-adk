@@ -10,27 +10,131 @@
 // 第 15 回: 今の枝（currentBranch）を受け取るようにした。兄弟の枝の出来事は外す（本物の isEventBelongsToBranch 115〜121 行 → utils/branch_trie.ts の isSegmentPrefix）。
 // ParallelAgent が同時に回す子どうしが、互いの途中の発言を読まないようにするため。
 //
-// 本物との違い: 本物は、関数の結果の並びを整え、adk- で始まる関数呼び出しの id を外し、
-// 考えた過程（thought）の Part を見せないようにしてから並べる。mini-adk は、ほかのエージェントの発言を直すだけで、あとは写して順に並べる。
+// 第 28 回: あとから届いた関数の返事を、もとの呼び出しのすぐ後ろに並べ直す。途中の状態（「承認待ち」）と、あとの返事が同じ id なら、あとの方だけを残す
+// （本物の rearrangeEventsForLatestFunctionResponse 715〜820 行・rearrangeEventsForAsyncFunctionResponsesInHistory 833〜901 行・mergeFunctionResponseEvents 663〜710 行）。
+//
+// 本物との違い: 本物は、adk- で始まる関数呼び出しの id を外し、
+// 考えた過程（thought）の Part を見せないようにしてから並べる。mini-adk は、どちらもしない。
 import type { Content } from '../../genai_types.ts';
-import { createEvent } from '../../events/event.ts';
+import { createEvent, getFunctionCalls, getFunctionResponses } from '../../events/event.ts';
 import type { Event } from '../../events/event.ts';
 import { isSegmentPrefix } from '../../utils/branch_trie.ts';
 
 /** agentName を渡さなければ、第 13 回までと同じく、content を写して並べるだけ。currentBranch を渡さなければ、全部の枝を読む */
 export function getContents(events: readonly Event[], agentName?: string, currentBranch?: string): Content[] {
-  const contents: Content[] = [];
+  const filteredEvents: Event[] = [];
   for (const includedEvent of events) {
     if (!isEventBelongsToBranch(includedEvent, currentBranch)) {
       continue;
     }
     const event = agentName && isEventFromAnotherAgent(agentName, includedEvent) ? convertForeignEvent(includedEvent) : includedEvent;
-    if (!event?.content) {
+    if (event) {
+      filteredEvents.push(event);
+    }
+  }
+
+  // 第 28 回: 関数の返事を、もとの呼び出しのすぐ後ろへ
+  let resultEvents = rearrangeEventsForLatestFunctionResponse(filteredEvents);
+  resultEvents = rearrangeEventsForAsyncFunctionResponsesInHistory(resultEvents);
+  return resultEvents.flatMap((event) => (event.content ? [structuredClone(event.content)] : []));
+}
+
+/**
+ * 第 28 回: 最後の出来事が関数の返事で、もとの呼び出しとの間に何か挟まっていたら、間を外して、呼び出しのすぐ後ろに置く。
+ * 間にあった同じ呼び出しへの返事（途中の状態）は、1 つにまとめる（本物の 715〜820 行）。
+ */
+function rearrangeEventsForLatestFunctionResponse(events: Event[]): Event[] {
+  const latestEvent = events.at(-1);
+  const responseIds = new Set(latestEvent ? getFunctionResponses(latestEvent).flatMap((response) => response.id ?? []) : []);
+  if (!latestEvent || responseIds.size === 0) {
+    return events;
+  }
+
+  const answers = (event: Event) => getFunctionCalls(event).some((call) => call.id && responseIds.has(call.id));
+  // すぐ前が、もとの呼び出しなら、直すことは無い
+  const secondLatestEvent = events.at(-2);
+  if (!secondLatestEvent || answers(secondLatestEvent)) {
+    return events;
+  }
+
+  const callIndex = events.findLastIndex(answers);
+  if (callIndex === -1) {
+    throw new Error(`No function call event found for function responses ids: ${[...responseIds].join(', ')}`);
+  }
+  const callIds = new Set(getFunctionCalls(events[callIndex]!).map((call) => call.id));
+  if (![...responseIds].every((id) => callIds.has(id))) {
+    throw new Error(
+      'Last response event should only contain the responses for the function calls in the same function call event.' +
+        ` Function call ids found : ${[...callIds].join(', ')}, function response ids provided: ${[...responseIds].join(', ')}`,
+    );
+  }
+
+  const responseEvents = events
+    .slice(callIndex + 1, -1)
+    .filter((event) => getFunctionResponses(event).some((response) => response.id && callIds.has(response.id)));
+  return [...events.slice(0, callIndex + 1), mergeFunctionResponseEvents([...responseEvents, latestEvent])];
+}
+
+/** 第 28 回: 履歴の途中の返事も、もとの呼び出しのすぐ後ろへ。同じ id の返事が 2 つあれば、あとの方だけ。呼び出しの無い返事は入れない（本物の 833〜901 行） */
+function rearrangeEventsForAsyncFunctionResponsesInHistory(events: Event[]): Event[] {
+  const responseIndexById = new Map<string, number>();
+  for (const [index, event] of events.entries()) {
+    for (const response of getFunctionResponses(event)) {
+      if (response.id) {
+        responseIndexById.set(response.id, index);
+      }
+    }
+  }
+
+  const resultEvents: Event[] = [];
+  for (const event of events) {
+    // 返事は、もとの呼び出しの所で並べるので、ここでは飛ばす
+    if (getFunctionResponses(event).length > 0) {
       continue;
     }
-    contents.push(structuredClone(event.content));
+
+    resultEvents.push(event);
+    const indices = new Set<number>();
+    for (const call of getFunctionCalls(event)) {
+      const index = call.id ? responseIndexById.get(call.id) : undefined;
+      if (index !== undefined) {
+        indices.add(index);
+      }
+    }
+    const responseEvents = [...indices].sort((a, b) => a - b).map((index) => events[index]!);
+    if (responseEvents.length === 1) {
+      resultEvents.push(responseEvents[0]!);
+    } else if (responseEvents.length > 1) {
+      resultEvents.push(mergeFunctionResponseEvents(responseEvents));
+    }
   }
-  return contents;
+  return resultEvents;
+}
+
+/** 第 28 回: 同じ呼び出しへの返事の出来事を、1 つにまとめる。同じ id なら、あとの返事で置き換える（本物の 663〜710 行） */
+export function mergeFunctionResponseEvents(events: readonly Event[]): Event {
+  if (events.length === 0) {
+    throw new Error('Cannot merge an empty list of events.');
+  }
+
+  const mergedEvent = createEvent({ ...events[0], content: structuredClone(events[0]!.content) });
+  const mergedParts = mergedEvent.content?.parts;
+  if (!mergedParts?.length) {
+    throw new Error('There should be at least one function_response part.');
+  }
+
+  for (const event of events.slice(1)) {
+    for (const part of structuredClone(event.content?.parts ?? [])) {
+      const id = part.functionResponse?.id;
+      const existingIndex = id ? mergedParts.findIndex((merged) => merged.functionResponse?.id === id) : -1;
+      if (existingIndex === -1) {
+        mergedParts.push(part);
+      } else {
+        mergedParts[existingIndex] = part;
+      }
+    }
+  }
+  return mergedEvent;
 }
 
 /** 今の枝から見える出来事か。今の枝が無い・出来事に枝が無いなら見える（本物の 115〜121 行） */
