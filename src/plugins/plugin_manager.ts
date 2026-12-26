@@ -7,7 +7,7 @@
 // 残りの run〜 は、どの口を、どの引数で、どちらの回し方で呼ぶかを書いたもの。
 //
 // 本物との違い: 本物の口は 21 個。mini-adk の BasePlugin にある 14 個だけを回す。
-// 本物は、登録したとき・途中で止めたときに、logger で記録を残す。mini-adk には logger が無いので、
+// 本物は、登録したとき・途中で止めたときに、logger で記録を残す。mini-adk は（第 23 回で logger を作った後も）、
 // 知らせる先が投げたときだけ console.error に書く。
 import type { BaseAgent } from '../agents/base_agent.ts';
 import type { Context } from '../agents/context.ts';

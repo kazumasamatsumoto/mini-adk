@@ -44,6 +44,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep20` | 第 20 回 続編の地図 | 新しい部品は無し（`src/` は `ep19` と同じ）。作らなかった 5 つ（プラグイン・再開・ワークフロー・A2A・ライブ）を、どの順で、今あるどの行につないで作るかの表 |
 | `ep21` | 第 21 回 プラグインとは何か | プラグインの形 `BasePlugin`（`name` と、何もしない割り込み口 14 個。継いで、使う所だけを上書きする）・見分ける `isBasePlugin`。**形だけで、`Runner` はまだプラグインを受け取らない**（登録して呼ぶ係は第 22 回） |
 | `ep22` | 第 22 回 PluginManager | 登録したプラグインを順に呼び、最初に値を返した所で止める `PluginManager`（`registerPlugin`・`getPlugin`・`getPlugins`・`hasPlugins` と、口ごとの `run〜` 14 個）・`PluginCallbackName`・`RunnerConfig.plugins` と `Runner.pluginManager`・`InvocationContext.pluginManager`・`Runner` の `handleNewMessage`・`runAsyncWithPlugins`・`runWithPluginLifecycle`・`finishRun`・`notifyRunError`・`BaseAgent`・`LlmAgent`・`handleFunctionCallsAsync` からの呼び出し・`AgentToolConfig.includePlugins`・`toError`・`isInvocationCancellation` |
+| `ep23` | 第 23 回 LoggingPlugin | 割り込み口ごとに、そこで見えるものを書くプラグイン `LoggingPlugin`（12 個の口。何も差し替えない）・道具の結果が失敗かを見分ける `classifyToolResultError` と `toolResultClassifier`・同じ失敗を 2 回書かないための印 `markToolErrorRecorded` と `popToolErrorRecorded`・書く先 `logger`（`setLogger` で差し替えられる） |
 
 第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
@@ -1001,6 +1002,55 @@ mini-adk にあって、本物の `core/src` に無いもの: `ClaudeCliLlm` と
 
 作らなかったもの: 出来合いのプラグイン（第 23〜25 回）、`App`（本物は `App` に付けたプラグインを、`Runner` に付けたものより前に並べる。`runner/runner.ts` 286〜288 行）。
 
+### 第 23 回 LoggingPlugin（`ep23`）
+
+エージェントの中で起きたことを、割り込み口ごとに 1 かたまりずつ書くプラグイン `LoggingPlugin` を作りました。`new InMemoryRunner({ agent, plugins: [new LoggingPlugin()] })` のように付けるだけで動きます。
+どの口も最後に `undefined` を返すので、何も差し替えず、後ろのプラグインも止めません。付けても付けなくても、答えは同じです。
+
+使う口と、そこで見えるもの（行は本物の `core/src/plugins/logging_plugin.ts`。口は本物も同じ 12 個）:
+
+| 口 | 見出し | 見えるもの | 本物 |
+|---|---|---|---|
+| `onUserMessageCallback` | USER MESSAGE RECEIVED | 質問・セッション・ユーザー・アプリ | 138〜156 行 |
+| `beforeRunCallback`・`afterRunCallback` | INVOCATION STARTING・COMPLETED | 実行の id・エージェント | 158〜169・221〜230 行 |
+| `beforeAgentCallback`・`afterAgentCallback` | AGENT STARTING・COMPLETED | エージェントの名前・枝 | 232〜257 行 |
+| `beforeModelCallback` | LLM REQUEST | モデルの名前・指示文（200 文字まで）・渡した道具の名前。**発言の列（`contents`）は書かない** | 259〜287 行 |
+| `afterModelCallback` | LLM RESPONSE | 返事の文章（200 文字まで）か、頼んだ関数の名前・トークンの数・`errorCode` | 289〜324 行 |
+| `onModelErrorCallback` | LLM ERROR | 投げられたエラー | 382〜395 行 |
+| `beforeToolCallback` | TOOL STARTING | 引数（300 文字まで） | 326〜341 行 |
+| `afterToolCallback` | TOOL COMPLETED（失敗なら TOOL ERROR） | 結果（300 文字まで） | 343〜380 行 |
+| `onToolErrorCallback` | TOOL ERROR | 引数と、投げられたエラー | 397〜421 行 |
+| `onEventCallback` | EVENT YIELDED | `id`・`author`・中身（関数は名前だけ）・最後の答えか | 171〜219 行 |
+
+**道具が投げると、口を 2 つ通ります。** `core/src/agents/functions.ts` の `executeSingleFunctionCall` は、投げられたものを `catch` して `onToolErrorCallback` を呼び（661〜667 行）、
+誰も直さなければ `{ error: … }` を結果にして（676 行）、そのまま下へ進み、`afterToolCallback` も呼びます（690〜696 行）。両方の口で素直に書くと、1 回の失敗が「ERROR」と「COMPLETED」の 2 回になります（`npm run ep23 -- naive`）。
+`LoggingPlugin` は、`onToolErrorCallback` で、その呼び出しの `toolContext` に印を付け（`markToolErrorRecorded`）、`afterToolCallback` の先頭で、印があれば消して何も書かずに戻ります（`popToolErrorRecorded`）。
+印になるのは、`toolContext` が関数呼び出し 1 つに 1 つで、2 つの口に同じものが渡るからです（582 行で作る）。
+
+**投げずに失敗を返す道具**は、そのままでは COMPLETED と書かれます。結果の `isError`（`is_error`）が `true` なら失敗と見なし、それ以外の形は `toolResultClassifier` に決めさせます（`npm run ep23 -- classify off`・`classify on`）。
+
+**実行が投げたときは、COMPLETED が出ません**（`npm run ep23 -- crash`）。失敗したときに呼ばれるのは `onAgentErrorCallback` と `onRunErrorCallback` で、`LoggingPlugin` は（本物も）この 2 つを上書きしていないためです。
+
+引数・結果・指示文・質問は、そのまま書かれます。秘密の値を伏せる仕組みは `LoggingPlugin` にはありません（本物では、ファイルに書く `DebugLoggingPlugin` が、鍵の名前などを見て `[REDACTED]` にします）。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/plugins/logging_plugin.ts` | `LoggingPlugin`・`LoggingPluginOptions` | `core/src/plugins/logging_plugin.ts` 37〜493 行 |
+| `src/plugins/_callback_helpers.ts` | `ToolResultClassifier`・`toolResultClassification`・`validateToolResultClassifier`・`classifyToolResultError`・`markToolErrorRecorded`・`popToolErrorRecorded` | `core/src/plugins/_callback_helpers.ts` 42〜74・157〜161・178〜199・227〜338 行 |
+| `src/utils/logger.ts` | `Logger`・`LogLevel`・`logger`・`setLogger`・`getLogger`・`resetLogger`・`setLogLevel` | `core/src/utils/logger.ts` |
+| `examples/ep23.ts` | 実行例（`npm run ep23 -- plain`・`log`・`naive`・`classify off`・`classify on`・`crash`・`claude`。`claude` だけが claude を 2〜3 回起動する） | — |
+| `test/ep23_logging_plugin.test.ts` | 上の動きのテスト 46 個 | `core/test/plugins/logging_plugin_test.ts` の同じ場合に合わせた |
+
+本物との違い:
+
+- 出来事の、ワークフローのノードの行（`Node Path`・`Node Output`・`Node Error`）と、返事の `Turn Complete`・`Finish Reason` の行は、mini-adk にその項目が無いので書きません。
+- `ReflectAndRetryToolPlugin` の返事を失敗と見なす決まり（`_callback_helpers.ts` 267〜275 行）は、そのプラグインを作るまでありません。
+- `LLM REQUEST` の `Model` は、mini-adk では `default` になります。本物は、依頼を組み立てるときにモデルの名前を入れますが、mini-adk の `LlmAgent` は入れず、呼ばれた `BaseLlm` の `model` に任せているためです。
+- 書く先は、本物は Node.js では winston（`core/src/utils/logger_node.ts`）です。mini-adk は、本物がブラウザなどのために持つ `SimpleLogger`（`console` に書く）だけです。
+- 前の回までに `console.warn`・`console.error` で書いていた所は、`logger` に替えていません。
+
+作らなかったもの: `DebugLoggingPlugin`（`core/src/plugins/debug_logging_plugin.ts`。1 回の実行の全部を、切り詰めずに YAML のファイルに足す）。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -1029,6 +1079,7 @@ $ npm run adk -- run examples/ep18_scripted_agent.ts  # 第 18 回（コマン�
 $ npm run ep19 -- trace     # 第 19 回の実行例（1 回の質問が通る道。all も claude を呼ばない。claude は 1〜2 回起動する）
 $ npm run ep21 -- one       # 第 21 回の実行例（コールバックとプラグインの違い。both・shape・hand も claude を呼ばない）
 $ npm run ep22 -- order closed record  # 第 22 回の実行例（PluginManager。skip・trace・fail・same も claude を呼ばない。claude は 2 回くらい起動する）
+$ npm run ep23 -- log       # 第 23 回の実行例（LoggingPlugin。plain・naive・classify off・classify on・crash も claude を呼ばない。claude は 2〜3 回起動する）
 ```
 
 ## 作り
@@ -1043,9 +1094,9 @@ $ npm run ep22 -- order closed record  # 第 22 回の実行例（PluginManager�
 - `src/agents/` … エージェント（`LlmAgent`）と、道具を動かす `handleFunctionCallsAsync`（第 7 回から）。エージェントの土台 `BaseAgent` と、移す係（第 14 回から）。子を順に・同時に・繰り返し回す `SequentialAgent`・`ParallelAgent`・`LoopAgent`（第 15 回から）。
 - `src/events/` … 出来事（`Event`）と、それを読む関数（第 7 回から）。出来事に付く「したこと」（`EventActions`。第 8 回から）。
 - `src/sessions/` … 会話の入れ物（`Session`）と、それをしまう係（`InMemorySessionService`。第 9 回から）。状態を読み書きする `State`（第 11 回から）。
-- `src/utils/` … 小さな道具の関数（枝を比べる `isSegmentPrefix`。第 15 回から。細切れを束ねる `StreamingResponseAggregator`。第 17 回から。エージェントのファイルを読む `AgentFile` と、ファイルの読み書き。第 18 回から）。
+- `src/utils/` … 小さな道具の関数（枝を比べる `isSegmentPrefix`。第 15 回から。細切れを束ねる `StreamingResponseAggregator`。第 17 回から。エージェントのファイルを読む `AgentFile` と、ファイルの読み書き。第 18 回から。記録を書く先 `logger`。第 23 回から）。
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
-- `src/plugins/` … プラグインの形（`BasePlugin`。第 21 回から）と、登録したプラグインを順に呼ぶ `PluginManager`（第 22 回から）。
+- `src/plugins/` … プラグインの形（`BasePlugin`。第 21 回から）と、登録したプラグインを順に呼ぶ `PluginManager`（第 22 回から）。ログを取る `LoggingPlugin`（第 23 回から）。
 - `src/cli_entrypoint.ts` と `src/cli/` … 端末から動かす `run` コマンド（第 18 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
 - `examples/` … 回ごとの実行例。

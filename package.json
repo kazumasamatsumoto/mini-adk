@@ -31,7 +31,8 @@
     "ep18": "node src/cli_entrypoint.ts run examples/ep18_agent.ts",
     "ep19": "node examples/ep19.ts",
     "ep21": "node examples/ep21.ts",
-    "ep22": "node examples/ep22.ts"
+    "ep22": "node examples/ep22.ts",
+    "ep23": "node examples/ep23.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"

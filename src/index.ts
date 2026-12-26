@@ -152,3 +152,11 @@ export { BasePlugin, isBasePlugin } from './plugins/base_plugin.ts';
 // 第 22 回: PluginManager（登録したプラグインを順に呼び、最初に値を返した所で止める）。Runner の plugins に渡す
 export { PluginManager } from './plugins/plugin_manager.ts';
 export type { PluginCallbackName } from './plugins/plugin_manager.ts';
+
+// 第 23 回: ログを取るプラグイン LoggingPlugin と、書く先の logger
+export { LoggingPlugin } from './plugins/logging_plugin.ts';
+export type { LoggingPluginOptions } from './plugins/logging_plugin.ts';
+export { toolResultClassification } from './plugins/_callback_helpers.ts';
+export type { ToolResultClassification, ToolResultClassifier } from './plugins/_callback_helpers.ts';
+export { LogLevel, getLogger, logger, resetLogger, setLogLevel, setLogger } from './utils/logger.ts';
+export type { Logger } from './utils/logger.ts';
