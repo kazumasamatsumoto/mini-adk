@@ -1,14 +1,17 @@
 // 第 23 回: ログのプラグインの部品。道具の結果が失敗かを見分ける所と、同じ失敗を 2 回書かないための印。
 // 本物では adk-js/core/src/plugins/_callback_helpers.ts（338 行）。
 //
+// 第 24 回: ReflectAndRetryToolPlugin の返した結果を失敗と見なす決まり（本物の 144〜155・267〜275 行）を足した。
+//
 // 本物との違い:
-// - ReflectAndRetryToolPlugin の返事を失敗と見なす決まり（本物の 144〜155・267〜275 行）は、そのプラグインを作るまで無い。
 // - ワークフローのノードの失敗を見分ける isDurableNodeError（80〜86 行）は、ノードがまだ無いので作っていない。
 // - 本物は、結果の項目を、getter を動かさずに読む（88〜142 行）。mini-adk は、自分の項目かどうかだけを見る。
 import type { Context } from '../agents/context.ts';
 import type { BaseTool } from '../tools/base_tool.ts';
 import { logger } from '../utils/logger.ts';
+import { REFLECT_AND_RETRY_RESPONSE_TYPE } from './_reflect_retry_utils.ts';
 
+const REFLECT_AND_RETRY_TOOL_ERROR_MESSAGE = 'Tool raised an error that ReflectAndRetryToolPlugin handled.';
 const MCP_TOOL_ERROR_MESSAGE = 'Tool returned an MCP result with isError=true.';
 const CLASSIFIED_TOOL_ERROR_MESSAGE = 'toolResultClassifier classified the tool result as an error.';
 
@@ -60,6 +63,23 @@ export function validateToolResultClassifier(classifier: unknown): void {
   }
 }
 
+/** 第 24 回: ReflectAndRetryToolPlugin が、失敗を結果に直したものか。印があれば、その中のエラーの文 */
+function retryAnswerErrorMessage(result: unknown): string | null {
+  if (typeof result !== 'object' || result === null) {
+    return null;
+  }
+  const { response_type, error_details, error_type } = result as Record<string, unknown>;
+  if (response_type !== REFLECT_AND_RETRY_RESPONSE_TYPE) {
+    return null;
+  }
+  for (const message of [error_details, error_type]) {
+    if (typeof message === 'string' && message !== '') {
+      return message;
+    }
+  }
+  return REFLECT_AND_RETRY_TOOL_ERROR_MESSAGE;
+}
+
 /** もとの決まり: 結果の isError（is_error）が、ちょうど true なら失敗 */
 function mcpErrorMessage(result: unknown): string | null {
   if (typeof result !== 'object' || result === null) {
@@ -75,7 +95,7 @@ function classificationErrorMessage(classification: ToolResultClassification): s
   return status === 'OK' ? null : errorMessage || CLASSIFIED_TOOL_ERROR_MESSAGE;
 }
 
-/** 道具の結果が失敗なら、エラーの文を返す。成功なら null。決める関数が先、もとの決まりが後 */
+/** 道具の結果が失敗なら、エラーの文を返す。成功なら null。やり直しのプラグインの印が先、次に決める関数、もとの決まりが最後 */
 export function classifyToolResultError({
   tool,
   toolArgs,
@@ -89,6 +109,10 @@ export function classifyToolResultError({
   result: unknown;
   toolResultClassifier?: ToolResultClassifier | null;
 }): string | null {
+  const retryAnswerMessage = retryAnswerErrorMessage(result);
+  if (retryAnswerMessage !== null) {
+    return retryAnswerMessage;
+  }
   if (toolResultClassifier !== null) {
     try {
       const classification = toolResultClassifier({ tool, toolArgs, toolContext, result });

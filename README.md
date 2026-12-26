@@ -45,6 +45,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep21` | 第 21 回 プラグインとは何か | プラグインの形 `BasePlugin`（`name` と、何もしない割り込み口 14 個。継いで、使う所だけを上書きする）・見分ける `isBasePlugin`。**形だけで、`Runner` はまだプラグインを受け取らない**（登録して呼ぶ係は第 22 回） |
 | `ep22` | 第 22 回 PluginManager | 登録したプラグインを順に呼び、最初に値を返した所で止める `PluginManager`（`registerPlugin`・`getPlugin`・`getPlugins`・`hasPlugins` と、口ごとの `run〜` 14 個）・`PluginCallbackName`・`RunnerConfig.plugins` と `Runner.pluginManager`・`InvocationContext.pluginManager`・`Runner` の `handleNewMessage`・`runAsyncWithPlugins`・`runWithPluginLifecycle`・`finishRun`・`notifyRunError`・`BaseAgent`・`LlmAgent`・`handleFunctionCallsAsync` からの呼び出し・`AgentToolConfig.includePlugins`・`toError`・`isInvocationCancellation` |
 | `ep23` | 第 23 回 LoggingPlugin | 割り込み口ごとに、そこで見えるものを書くプラグイン `LoggingPlugin`（12 個の口。何も差し替えない）・道具の結果が失敗かを見分ける `classifyToolResultError` と `toolResultClassifier`・同じ失敗を 2 回書かないための印 `markToolErrorRecorded` と `popToolErrorRecorded`・書く先 `logger`（`setLogger` で差し替えられる） |
+| `ep24` | 第 24 回 ReflectAndRetryToolPlugin | 失敗した道具を、理由と助言を付けてモデルにやり直させるプラグイン `ReflectAndRetryToolPlugin`（`maxRetries`・`throwExceptionIfRetryExceeded`・`trackingScope`・`reflectionGuidance`・`retryExceededGuidance`・`extractErrorFromResult`・`getScopeKey`）・失敗を数える `ScopedFailureTracker`・`TrackingScope` と `resolveScopeKey`・印の `REFLECT_AND_RETRY_RESPONSE_TYPE`・その印を失敗と見なす `classifyToolResultError` の決まり・`getErrorMessage`・`describeValueType` |
 
 第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
@@ -1044,12 +1045,61 @@ mini-adk にあって、本物の `core/src` に無いもの: `ClaudeCliLlm` と
 本物との違い:
 
 - 出来事の、ワークフローのノードの行（`Node Path`・`Node Output`・`Node Error`）と、返事の `Turn Complete`・`Finish Reason` の行は、mini-adk にその項目が無いので書きません。
-- `ReflectAndRetryToolPlugin` の返事を失敗と見なす決まり（`_callback_helpers.ts` 267〜275 行）は、そのプラグインを作るまでありません。
+- `ReflectAndRetryToolPlugin` の返事を失敗と見なす決まり（`_callback_helpers.ts` 267〜275 行）は、そのプラグインを作った第 24 回で足しました。
 - `LLM REQUEST` の `Model` は、mini-adk では `default` になります。本物は、依頼を組み立てるときにモデルの名前を入れますが、mini-adk の `LlmAgent` は入れず、呼ばれた `BaseLlm` の `model` に任せているためです。
 - 書く先は、本物は Node.js では winston（`core/src/utils/logger_node.ts`）です。mini-adk は、本物がブラウザなどのために持つ `SimpleLogger`（`console` に書く）だけです。
 - 前の回までに `console.warn`・`console.error` で書いていた所は、`logger` に替えていません。
 
 作らなかったもの: `DebugLoggingPlugin`（`core/src/plugins/debug_logging_plugin.ts`。1 回の実行の全部を、切り詰めずに YAML のファイルに足す）。
+
+### 第 24 回 ReflectAndRetryToolPlugin（`ep24`）
+
+道具が失敗したとき、`{ error: … }` の代わりに「なぜ失敗したか・何に気をつけて直すか・何回目か」を書いた結果（ここでは「手紙」と呼びます）をモデルに返すプラグイン `ReflectAndRetryToolPlugin` を作りました。
+`new InMemoryRunner({ agent, plugins: [new ReflectAndRetryToolPlugin({ maxRetries: 3 })] })` のように付けます。
+
+**プラグインは、道具を呼び直しません。** 手紙は、いつもの道具の結果と同じ道でモデルに届きます。引数を直してもう一度頼むかは、それを読んだモデルが決めます。プラグインがするのは、手紙を書くことと、続けて失敗した回数を数えて止めることだけです。
+
+道具が投げてから、モデルに届くまで（行は本物の `core/src/`）:
+
+| 順 | 呼ぶ行 | 入る所・返るもの |
+|---|---|---|
+| 1 | `agents/functions.ts` 661〜667 行。投げられたものを `catch` して `runOnToolErrorCallback` | `plugins/reflect_retry_tool_plugin.ts` `onToolErrorCallback`（328 行）→ 342 行で `handleToolError` |
+| 2 | `handleToolError` 424・425 行。鍵を決め、1 つ足す | `getScopeKey`（488 行）と `ScopedFailureTracker.increment`（`plugins/_reflect_retry_utils.ts` 239 行） |
+| 3 | 428〜431 行。上限を超えていれば投げる | 超えていなければ 470 行で手紙を作って返す |
+| 4 | `functions.ts` 671・672 行。値が返ったので、それを結果にする | `{ error }` は作られない |
+| 5 | `functions.ts` 690〜696 行。**同じ手紙を持って、道具の後の口も呼ぶ** | `afterToolCallback` の 261〜267 行。`response_type` を見て、自分の手紙なら何もしないで戻る |
+
+5 が要です。ここで見分けないと、手紙を「成功した結果」と数えて回数を 0 に戻してしまい、`retry_count` はいつまでも 1 のまま、上限に届きません（`npm run ep24 -- forget`）。
+
+**数え方**: 道具の名前ごとに、続けて失敗した回数を数え、成功すると 0 に戻ります。既定（`TrackingScope.INVOCATION`）では、鍵は実行の id で、実行が終わると消えます。`GLOBAL` なら、実行をまたいで足し続けます。
+1 つの返事の中で同じ道具が 2 つ失敗したら、1 回目・2 回目と数えます（`npm run ep24 -- parallel`）。
+
+**上限を超えたら**: 既定では、もとのエラーを投げます。ただし、`LlmAgent` で動かしていると、投げたものは `runAndHandleError`（`agents/llm_agent.ts` 3413 行〜）が受けて `errorCode` の付いた出来事に直すので、`runner.runAsync` を回している側には飛んできません（`npm run ep24 -- limit throw`）。
+`throwExceptionIfRetryExceeded: false` なら、「この道具はもう使うな」という手紙を返し、モデルに別の手を考えさせます（`npm run ep24 -- limit soft`）。
+
+**投げずに失敗を返す道具**は、そのままでは成功と数えられます。`extractErrorFromResult` を上書きして失敗を返すと、投げたときと同じ `handleToolError` を通ります（`npm run ep24 -- quiet off`・`quiet on`）。
+
+**助言は替えられます。** `reflectionGuidance` に文字か関数を渡します（`npm run ep24 -- hint`）。手紙は頼みごとであって、命令ではありません。手元の `claude` コマンドをつないで動かした 2 回ずつの記録では、もとの英語の助言では呼び直さず、「台帳は漢字」「`functionCalls` で頼む」と書いた助言では 2 回とも「傘」で呼び直しました（回数が少ないので、いつもそうなるとは言えません）。
+
+`LoggingPlugin` と一緒に付けるとき、どちらを先に付けても、失敗は TOOL ERROR として 1 回だけ書かれます。やり直しのプラグインが先だと、値を返した所で止まるので `LoggingPlugin` の失敗の口は呼ばれませんが、後の口に届いた手紙の印を `classifyToolResultError` が失敗と見なすためです。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/plugins/reflect_retry_tool_plugin.ts` | `ReflectAndRetryToolPlugin` とオプション・助言の関数の型 | `core/src/plugins/reflect_retry_tool_plugin.ts` |
+| `src/plugins/_reflect_retry_utils.ts` | `ScopedFailureTracker`・`TrackingScope`・`resolveScopeKey`・`validateMaxRetries`・印 | `core/src/plugins/_reflect_retry_utils.ts` 16〜18・149〜304 行 |
+| `src/plugins/_callback_helpers.ts` | 手紙の印を失敗と見なす決まりを足した | `core/src/plugins/_callback_helpers.ts` 144〜155・267〜275 行 |
+| `src/utils/error_utils.ts` | `getErrorMessage`・`describeValueType` を足した | `core/src/utils/error_utils.ts` 118〜124・224〜234 行 |
+| `examples/ep24.ts` | 実行例（`npm run ep24 -- plain`・`retry`・`letter`・`limit throw`・`limit soft`・`reset`・`forget`・`parallel`・`scope run`・`scope global`・`quiet off`・`quiet on`・`hint`・`claude off`・`claude on`・`claude hint`。`claude` だけが claude を 2〜4 回起動する） | — |
+| `test/ep24_reflect_retry_tool_plugin.test.ts` | 上の動きのテスト 46 個 | `core/test/plugins/reflect_retry_tool_plugin_test.ts` の同じ場合に合わせた |
+
+助言の文（英語）は、モデルが読むものなので、本物の文（535〜593 行）をそのまま使っています。
+
+本物との違い:
+
+- 人の確認や認証を頼んで止まった呼び出しを飛ばす所（269〜284 行）と、止まった実行の数を残す所（`isPausedInvocation`）は、mini-adk に止める仕組みがまだ無いので作っていません。実行が終われば、いつも数を消します。
+- 本物の `TrackingScope` は `enum` です。mini-adk は型を外してそのまま動かすので、同じ名前のオブジェクトと型にしました（使い方は同じ）。
+
+作らなかったもの: モデルの返事そのものが壊れていたときにやり直させる `ReflectAndRetryModelPlugin`（`core/src/plugins/reflect_retry_model_plugin.ts`。数える係は同じ `ScopedFailureTracker`）。
 
 ## 使い方
 
@@ -1080,6 +1130,7 @@ $ npm run ep19 -- trace     # 第 19 回の実行例（1 回の質問が通る�
 $ npm run ep21 -- one       # 第 21 回の実行例（コールバックとプラグインの違い。both・shape・hand も claude を呼ばない）
 $ npm run ep22 -- order closed record  # 第 22 回の実行例（PluginManager。skip・trace・fail・same も claude を呼ばない。claude は 2 回くらい起動する）
 $ npm run ep23 -- log       # 第 23 回の実行例（LoggingPlugin。plain・naive・classify off・classify on・crash も claude を呼ばない。claude は 2〜3 回起動する）
+$ npm run ep24 -- retry     # 第 24 回の実行例（ReflectAndRetryToolPlugin。claude のほかの場合は claude を呼ばない。claude on は 2〜4 回起動する）
 ```
 
 ## 作り
@@ -1096,7 +1147,7 @@ $ npm run ep23 -- log       # 第 23 回の実行例（LoggingPlugin。plain・n
 - `src/sessions/` … 会話の入れ物（`Session`）と、それをしまう係（`InMemorySessionService`。第 9 回から）。状態を読み書きする `State`（第 11 回から）。
 - `src/utils/` … 小さな道具の関数（枝を比べる `isSegmentPrefix`。第 15 回から。細切れを束ねる `StreamingResponseAggregator`。第 17 回から。エージェントのファイルを読む `AgentFile` と、ファイルの読み書き。第 18 回から。記録を書く先 `logger`。第 23 回から）。
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
-- `src/plugins/` … プラグインの形（`BasePlugin`。第 21 回から）と、登録したプラグインを順に呼ぶ `PluginManager`（第 22 回から）。ログを取る `LoggingPlugin`（第 23 回から）。
+- `src/plugins/` … プラグインの形（`BasePlugin`。第 21 回から）と、登録したプラグインを順に呼ぶ `PluginManager`（第 22 回から）。ログを取る `LoggingPlugin`（第 23 回から）。失敗した道具をやり直させる `ReflectAndRetryToolPlugin`（第 24 回から）。
 - `src/cli_entrypoint.ts` と `src/cli/` … 端末から動かす `run` コマンド（第 18 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
 - `examples/` … 回ごとの実行例。

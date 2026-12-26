@@ -160,3 +160,20 @@ export { toolResultClassification } from './plugins/_callback_helpers.ts';
 export type { ToolResultClassification, ToolResultClassifier } from './plugins/_callback_helpers.ts';
 export { LogLevel, getLogger, logger, resetLogger, setLogLevel, setLogger } from './utils/logger.ts';
 export type { Logger } from './utils/logger.ts';
+
+// 第 24 回: 失敗した道具を、理由と助言を付けてモデルにやり直させる ReflectAndRetryToolPlugin
+export { ReflectAndRetryToolPlugin } from './plugins/reflect_retry_tool_plugin.ts';
+export type {
+  PerToolFailuresCounter,
+  ReflectAndRetryToolPluginOptions,
+  ToolReflectionContext,
+  ToolReflectionGuidanceProvider,
+} from './plugins/reflect_retry_tool_plugin.ts';
+export {
+  GLOBAL_SCOPE_KEY,
+  REFLECT_AND_RETRY_RESPONSE_TYPE,
+  ScopedFailureTracker,
+  TrackingScope,
+  resolveScopeKey,
+} from './plugins/_reflect_retry_utils.ts';
+export type { PerItemFailuresCounter, ToolFailureResponse } from './plugins/_reflect_retry_utils.ts';

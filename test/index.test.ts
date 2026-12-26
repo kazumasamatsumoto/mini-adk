@@ -3,7 +3,7 @@ import * as miniAdk from '../src/index.ts';
 
 // 入口（src/index.ts）から出しているものを確かめる。回が進むごとに、ここに名前が増える。
 // 型（Content・Part・LlmRequest・LlmResponse・RunCommand など）は実行時には残らないので、ここには出てこない。
-test('入口から出しているクラスと関数（第 23 回の時点）', () => {
+test('入口から出しているクラスと関数（第 24 回の時点）', () => {
   expect(Object.keys(miniAdk).sort()).toEqual([
     'AF_FUNCTION_CALL_ID_PREFIX',
     'AGENT_TRANSFER_LLM_REQUEST_PROCESSOR',
@@ -21,6 +21,7 @@ test('入口から出しているクラスと関数（第 23 回の時点）', (
     'EXIT_LOOP',
     'ExitLoopTool',
     'FunctionTool',
+    'GLOBAL_SCOPE_KEY',
     'INTERNAL_STATE_PREFIX',
     'InMemoryRunner',
     'InMemorySessionService',
@@ -32,8 +33,11 @@ test('入口から出しているクラスと関数（第 23 回の時点）', (
     'LoopAgent',
     'ParallelAgent',
     'PluginManager',
+    'REFLECT_AND_RETRY_RESPONSE_TYPE',
     'ReadonlyContext',
+    'ReflectAndRetryToolPlugin',
     'Runner',
+    'ScopedFailureTracker',
     'ScriptedLlm',
     'SequentialAgent',
     'SessionNotFoundError',
@@ -41,6 +45,7 @@ test('入口から出しているクラスと関数（第 23 回の時点）', (
     'StreamingMode',
     'StreamingResponseAggregator',
     'ToolContext',
+    'TrackingScope',
     'appendInstructions',
     'buildClaudeArgs',
     'buildClaudeStreamArgs',
@@ -92,6 +97,7 @@ test('入口から出しているクラスと関数（第 23 回の時点）', (
     'registerToolDeclaration',
     'requireAgent',
     'resetLogger',
+    'resolveScopeKey',
     'setLogLevel',
     'setLogger',
     'streamCommand',
