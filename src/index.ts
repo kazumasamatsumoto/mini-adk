@@ -184,3 +184,13 @@ export { GlobalInstructionPlugin } from './plugins/global_instruction_plugin.ts'
 // 第 26 回: 長く走る道具 LongRunningFunctionTool（答えがすぐには出ない仕事）と、その呼び出しの id を集める関数
 export { LongRunningFunctionTool } from './tools/long_running_tool.ts';
 export { getLongRunningFunctionCalls } from './agents/functions.ts';
+
+// 第 27 回: 途中で止める。設定（ResumabilityConfig）・答えの出ていない呼び出しを覚える係（PauseTracker）・係の進み具合の控え
+export { createResumabilityConfig } from './apps/resumability_config.ts';
+export type { ResumabilityConfig } from './apps/resumability_config.ts';
+export { PauseTracker, createBaseAgentState } from './agents/invocation_context.ts';
+export type { BaseAgentState } from './agents/invocation_context.ts';
+export { createSequentialAgentState } from './agents/sequential_agent.ts';
+export type { SequentialAgentState } from './agents/sequential_agent.ts';
+export { createLoopAgentState } from './agents/loop_agent.ts';
+export type { LoopAgentState } from './agents/loop_agent.ts';

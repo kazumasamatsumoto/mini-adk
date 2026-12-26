@@ -43,6 +43,10 @@
 //   - 最後の答えにならない（isFinalResponse）。流れが partial のまま終わったら、警告してループを止める（runAsyncImpl。本物の 1750〜1753 行）
 //
 // 第 26 回: 関数呼び出しの出来事に、長く走る道具の呼び出しの id を付ける（postprocess の longRunningToolIds。本物の 2843〜2847 行）。
+//
+// 第 27 回: 答えの出ていない長く走る道具の呼び出しがあれば、一歩の終わりでループを抜ける（runAsyncImpl の PauseTracker。本物の 1702・1725〜1741・1756〜1766 行）。
+// 効くのは、Runner に resumabilityConfig を渡したときだけ。最後まで終わったら「終わった」（endOfAgent）の出来事を流し、止まっただけなら流さない。
+// 本物は、前の実行の続きから始めたときのために、セッションに残った出来事も見る（1729 行の hasPausedTrailingEvent）。mini-adk は、まだ見ない。
 import type { Content } from '../genai_types.ts';
 import { BaseAgent } from './base_agent.ts';
 import type { BaseAgentConfig } from './base_agent.ts';
@@ -55,7 +59,7 @@ import type { LlmRequest } from '../models/llm_request.ts';
 import type { LlmResponse } from '../models/llm_response.ts';
 import type { BaseTool } from '../tools/base_tool.ts';
 import { Context } from './context.ts';
-import { InvocationContext, newInvocationContextId, requireAgent } from './invocation_context.ts';
+import { InvocationContext, PauseTracker, newInvocationContextId, requireAgent } from './invocation_context.ts';
 import { AGENT_TRANSFER_LLM_REQUEST_PROCESSOR, getTransferTargets } from './processors/agent_transfer_llm_request_processor.ts';
 import { getContents } from './processors/content_processor_utils.ts';
 import { processAgentInstruction } from './processors/instructions_llm_request_processor.ts';
@@ -268,6 +272,7 @@ export class LlmAgent extends BaseAgent {
 
   /** ループ。一歩（モデルを 1 回呼ぶ）ずつ進み、最後の出来事が「最後の答え」なら止まる */
   protected override async *runAsyncImpl(context: InvocationContext): AsyncGenerator<Event, void, void> {
+    let paused = false;
     while (true) {
       if (context.abortSignal?.aborted) {
         return;
@@ -275,6 +280,7 @@ export class LlmAgent extends BaseAgent {
 
       let lastEvent: Event | undefined = undefined;
       let stepTransferred = false;
+      const pauseTracker = new PauseTracker();
       for await (const event of this.runOneStepAsync(context)) {
         if (context.abortSignal?.aborted) {
           return;
@@ -285,10 +291,16 @@ export class LlmAgent extends BaseAgent {
           stepTransferred = true;
         }
         this.maybeSaveOutputToState(event);
+        // 第 27 回: 流す前に、答えの出ていない呼び出しを覚える。ここでは止めない（道具は、この後に動く）
+        pauseTracker.observe(context, event);
         yield event;
       }
 
-      if (!lastEvent || context.endInvocation) {
+      if (pauseTracker.shouldPause) {
+        paused = true;
+      }
+
+      if (!lastEvent || context.endInvocation || pauseTracker.shouldPause) {
         break;
       }
 
@@ -302,6 +314,16 @@ export class LlmAgent extends BaseAgent {
         console.warn('The last event is partial, which is not expected.');
         break;
       }
+    }
+
+    // 第 27 回: 止まっただけなら、「終わった」とは書かない
+    if (paused || context.abortSignal?.aborted) {
+      return;
+    }
+
+    if (context.isResumable) {
+      context.setAgentState(this.name, { endOfAgent: true });
+      yield this.createAgentStateEvent(context);
     }
   }
 

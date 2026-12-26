@@ -7,7 +7,7 @@
  * 「状態をこう変えた」「この出来事で止めてよい」「別のエージェントに渡す」などを書く所。
  *
  * 本物にあって、まだ作っていない項目: requestedAuthConfigs（認証の頼み）・requestedToolConfirmations（人の確認の頼み）・
- * agentState・endOfAgent（再開とワークフロー）・setModelResponse・compaction（要約）。
+ * setModelResponse・compaction（要約）。
  */
 export interface EventActions {
   /** true なら、道具の結果をモデルに読ませて言い直させない（この出来事で止めてよい）。関数の結果の出来事で使う */
@@ -24,6 +24,12 @@ export interface EventActions {
 
   /** 上のエージェントに知らせて、繰り返しを抜ける（第 15 回で使う） */
   escalate?: boolean;
+
+  /** 第 27 回: 係の「今どこまで進んだか」の控え（例: SequentialAgent なら、今は誰の番か）。本物の 88 行 */
+  agentState?: Record<string, unknown>;
+
+  /** 第 27 回: true なら、この係は、この実行での仕事を終えた。止まっただけの係には付かない。本物の 94 行 */
+  endOfAgent?: boolean;
 }
 
 /** 入れ物の項目（stateDelta・artifactDelta）を空のオブジェクトにした EventActions を作る。渡した項目は、その上に重ねる */
@@ -40,9 +46,11 @@ export function isDefaultEventActions(actions: EventActions): boolean {
   return (
     Object.keys(actions.stateDelta).length === 0 &&
     Object.keys(actions.artifactDelta).length === 0 &&
+    Object.keys(actions.agentState ?? {}).length === 0 &&
     actions.skipSummarization === undefined &&
     actions.transferToAgent === undefined &&
-    actions.escalate === undefined
+    actions.escalate === undefined &&
+    actions.endOfAgent === undefined
   );
 }
 
@@ -91,7 +99,7 @@ function deepMergeRecords(base: Record<string, unknown>, incoming: Record<string
 
 /**
  * いくつかの EventActions を、前から順に重ねて 1 つにする（どれも書き換えない）。
- * stateDelta は中のオブジェクトまで重ね、artifactDelta は項目ごとに重ね、ほかの項目は後のものが勝つ。
+ * stateDelta と agentState は中のオブジェクトまで重ね、artifactDelta は項目ごとに重ね、ほかの項目は後のものが勝つ。
  * 道具を同時にいくつか動かしたとき、結果の出来事を 1 つにまとめるのに使う（agents/functions.ts の mergeParallelFunctionResponseEvents）。
  *
  * 本物との違い: 本物は stateDelta の書き込みの順の印（state_write_order.ts の carryDeltaStamp）も運ぶ。mini-adk には、書き込みの順の印が無い。
@@ -112,6 +120,9 @@ export function mergeEventActions(sources: Array<Partial<EventActions>>, target?
         ...source.artifactDelta,
       };
     }
+    if (source.agentState) {
+      result.agentState = deepMergeRecords(result.agentState ?? {}, source.agentState);
+    }
 
     if (source.skipSummarization !== undefined) {
       result.skipSummarization = source.skipSummarization;
@@ -121,6 +132,9 @@ export function mergeEventActions(sources: Array<Partial<EventActions>>, target?
     }
     if (source.escalate !== undefined) {
       result.escalate = source.escalate;
+    }
+    if (source.endOfAgent !== undefined) {
+      result.endOfAgent = source.endOfAgent;
     }
   }
   return result;

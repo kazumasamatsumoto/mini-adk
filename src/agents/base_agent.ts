@@ -8,17 +8,18 @@
 //
 // 第 22 回: 動く前・動いた後・投げたときに、箱の中のプラグインを呼ぶようにした
 //   （handleBeforeAgentCallback 576〜635 行・handleAfterAgentCallback 644〜701 行・handleAgentErrorCallback 455〜471 行）。
+// 第 27 回: 係の進み具合（agentStates・endOfAgents）を、出来事にして流す createAgentStateEvent（245〜266 行）。
 //
 // 本物との違い: 本物の BaseAgent は、ワークフローの部品（BaseNode）を継ぎ、エージェントごとの前後のコールバック
-// （beforeAgentCallback・afterAgentCallback）・声の会話（runLive）・写し（clone）・再開のための状態（loadAgentState など）・
+// （beforeAgentCallback・afterAgentCallback）・声の会話（runLive）・写し（clone）・再開のときに進み具合を読む loadAgentState・
 // 実行の記録（recordAgentInvocation）も持つ。mini-adk は、木と、回す入口と、プラグインの割り込みだけ。
 import { createEvent } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
-import { isDefaultEventActions } from '../events/event_actions.ts';
+import { createEventActions, isDefaultEventActions } from '../events/event_actions.ts';
 import type { Content } from '../genai_types.ts';
 import { isInvocationCancellation, toError } from '../utils/error_utils.ts';
 import { Context } from './context.ts';
-import { InvocationContext } from './invocation_context.ts';
+import { InvocationContext, createBaseAgentState } from './invocation_context.ts';
 
 /** BaseAgent を作るときに渡すもの（本物の 58〜65 行のうち、コールバックを除いたもの） */
 export interface BaseAgentConfig {
@@ -184,6 +185,23 @@ export abstract class BaseAgent {
     return new InvocationContext({
       ...parentContext,
       agent: this,
+    });
+  }
+
+  /** 第 27 回: 自分の進み具合（どこまで進んだか・終わったか）だけを載せた、中身の無い出来事。セッションに残すため（本物の 245〜266 行） */
+  protected createAgentStateEvent(ctx: InvocationContext): Event {
+    const eventActions = createEventActions();
+    if (Object.hasOwn(ctx.agentStates, this.name)) {
+      eventActions.agentState = createBaseAgentState(ctx.agentStates[this.name]);
+    }
+    if (Object.hasOwn(ctx.endOfAgents, this.name) && ctx.endOfAgents[this.name]) {
+      eventActions.endOfAgent = true;
+    }
+    return createEvent({
+      invocationId: ctx.invocationId,
+      author: this.name,
+      branch: ctx.branch,
+      actions: eventActions,
     });
   }
 

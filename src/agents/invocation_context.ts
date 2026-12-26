@@ -8,12 +8,19 @@
 // 第 14 回: agent の型を BaseAgent にした（移した先のエージェントも、同じ箱の写しで回るため）。
 // 第 15 回: 枝（branch）を足した。ParallelAgent が、子ごとに「親の名前.子の名前」を付けた箱を作る（本物の 130・317・486 行）。
 // 第 22 回: プラグインを束ねる係（pluginManager）を足した。Runner が入れ、写しても同じものを指す（本物の 148・400・502 行）。
+// 第 27 回: 止まるための部品を足した。設定 resumabilityConfig（本物の 469・514・550〜552 行）・係の進み具合 agentStates と endOfAgents（458〜464・566〜602 行）・
+//   答えの出ていない呼び出しを数える getUnresolvedLongRunningCallIds と shouldPauseInvocation（702〜760 行）・それを一歩の間覚えておく PauseTracker（875〜904 行）。
 //
-// 本物との違い: 本物は、ファイル・記憶・認証の係、声の会話、再開、圧縮なども持つ。
+// 本物との違い: 本物は、ファイル・記憶・認証の係、声の会話、圧縮なども持つ。止まった実行を続ける側
+// （populateInvocationAgentStates・hasPausedTrailingEvent・isLastBranchEventPaused）は、まだ作っていない。
 // mini-adk は、ここまでの回で作ったものだけを持つ。
 import { randomUUID } from 'node:crypto';
+import type { ResumabilityConfig } from '../apps/resumability_config.ts';
+import { getFunctionCalls } from '../events/event.ts';
+import type { Event } from '../events/event.ts';
 import type { Content } from '../genai_types.ts';
 import { PluginManager } from '../plugins/plugin_manager.ts';
+import { defineStateProperty } from '../sessions/internal_state.ts';
 import type { BaseSessionService } from '../sessions/base_session_service.ts';
 import { createSession } from '../sessions/session.ts';
 import type { Session } from '../sessions/session.ts';
@@ -34,6 +41,20 @@ export interface InvocationContextParams {
   branch?: string;
   /** 第 22 回: プラグインを束ねる係。本物では省けない。前の回の呼び方のために省けるようにし、省けば、空のものを作る */
   pluginManager?: PluginManager;
+  /** 第 27 回: 答えを待つ間は止まるか。省けば、止まらない */
+  resumabilityConfig?: ResumabilityConfig;
+  /** 第 27 回: 係の名前ごとの、進み具合の控え */
+  agentStates?: Record<string, BaseAgentState>;
+  /** 第 27 回: 係の名前ごとの、終わったかどうか */
+  endOfAgents?: Record<string, boolean>;
+}
+
+/** 第 27 回: 係の進み具合の控え。中身は係ごとに違う（本物の 53 行） */
+export type BaseAgentState = Record<string, unknown>;
+
+/** 浅い写しを作る（本物の 82〜86 行） */
+export function createBaseAgentState(params: BaseAgentState = {}): BaseAgentState {
+  return { ...params };
 }
 
 /** モデルを呼んだ回数が上限を超えた */
@@ -79,6 +100,11 @@ export class InvocationContext {
   readonly branch?: string;
   /** 第 22 回: プラグインを束ねる係。1 回の実行の間、どのエージェントの箱でも同じもの */
   readonly pluginManager: PluginManager;
+  /** 第 27 回: 答えを待つ間は止まるか */
+  readonly resumabilityConfig?: ResumabilityConfig;
+  /** 第 27 回: 係の進み具合。箱を写しても、同じ入れ物を指す */
+  agentStates: Record<string, BaseAgentState>;
+  endOfAgents: Record<string, boolean>;
   private readonly invocationCostManager: InvocationCostManager;
 
   constructor(params: InvocationContextParams) {
@@ -92,6 +118,9 @@ export class InvocationContext {
     this.abortSignal = params.abortSignal;
     this.branch = params.branch;
     this.pluginManager = params.pluginManager ?? new PluginManager();
+    this.agentStates = params.agentStates ?? {};
+    this.endOfAgents = params.endOfAgents ?? {};
+    this.resumabilityConfig = params.resumabilityConfig;
     // 写しのもとに数え係があれば、それを使い続ける。新しい実行なら、新しく作る（本物の 526〜528 行）
     this.invocationCostManager =
       (params as { invocationCostManager?: InvocationCostManager }).invocationCostManager ?? new InvocationCostManager();
@@ -105,6 +134,67 @@ export class InvocationContext {
     return this.session.userId;
   }
 
+  /** 第 27 回: この実行は、答えを待つ間、止まってよいか（本物の 550〜552 行） */
+  get isResumable(): boolean {
+    return Boolean(this.resumabilityConfig?.isResumable);
+  }
+
+  /** 第 27 回: 係の進み具合を書く。endOfAgent なら「終わった」、agentState なら「ここまで進んだ」、どちらも無ければ消す（本物の 566〜584 行） */
+  setAgentState<S extends object = BaseAgentState>(agentName: string, options?: { agentState?: S; endOfAgent?: boolean }): void {
+    if (options?.endOfAgent) {
+      defineStateProperty(this.endOfAgents, agentName, true);
+      delete this.agentStates[agentName];
+    } else if (options?.agentState != null) {
+      defineStateProperty(this.agentStates, agentName, { ...options.agentState });
+      defineStateProperty(this.endOfAgents, agentName, false);
+    } else {
+      delete this.endOfAgents[agentName];
+      delete this.agentStates[agentName];
+    }
+  }
+
+  /** 第 27 回: 子孫の進み具合を消す（本物の 592〜602 行） */
+  resetSubAgentStates(agentName: string): void {
+    const agent = this.agent?.findAgent(agentName);
+    if (!agent) {
+      return;
+    }
+
+    for (const subAgent of agent.subAgents) {
+      this.setAgentState(subAgent.name);
+      this.resetSubAgentStates(subAgent.name);
+    }
+  }
+
+  /**
+   * 第 27 回: この出来事の中の、まだ答えの出ていない、長く走る道具の呼び出しの id（本物の 702〜744 行）。
+   * 本物は、印の無い古い形の頼み（adk_request_input など）も数え、ワークフローの部品が答えたものは外す。mini-adk には、どちらも無い。
+   */
+  getUnresolvedLongRunningCallIds(event: Event): string[] {
+    if (event.partial) {
+      return [];
+    }
+
+    const interruptIds = new Set(event.longRunningToolIds ?? []);
+    if (interruptIds.size === 0) {
+      return [];
+    }
+
+    const unresolved: string[] = [];
+    for (const fc of getFunctionCalls(event)) {
+      if (!fc.id || !interruptIds.has(fc.id)) {
+        continue;
+      }
+      unresolved.push(fc.id);
+    }
+    return unresolved;
+  }
+
+  /** 第 27 回: この出来事を流したら、止まるべきか。isResumable は見ない（本物の 758〜760 行） */
+  shouldPauseInvocation(event: Event): boolean {
+    return this.getUnresolvedLongRunningCallIds(event).length > 0;
+  }
+
   /** モデルを呼ぶ直前に 1 つ数える。上限を超えたら投げる */
   incrementLlmCallCount(): void {
     this.invocationCostManager.incrementAndEnforceLlmCallsLimit(this.runConfig);
@@ -113,6 +203,24 @@ export class InvocationContext {
   /** 写しを作る。overrides に渡した項目だけを差し替える */
   clone(overrides: Partial<InvocationContextParams> = {}): InvocationContext {
     return new InvocationContext({ ...this, ...overrides });
+  }
+}
+
+/** 第 27 回: 流れる出来事を見て、答えの出ていない呼び出しを覚えておく係。isResumable でなければ、何も覚えない（本物の 875〜904 行） */
+export class PauseTracker {
+  private readonly pendingCallIds = new Set<string>();
+
+  observe(context: InvocationContext, event: Event): void {
+    if (!context.isResumable) {
+      return;
+    }
+    for (const callId of context.getUnresolvedLongRunningCallIds(event)) {
+      this.pendingCallIds.add(callId);
+    }
+  }
+
+  get shouldPause(): boolean {
+    return this.pendingCallIds.size > 0;
   }
 }
 

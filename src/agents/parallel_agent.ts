@@ -6,12 +6,14 @@
 // 流した子の次は、流し終えてから頼む（281 行）。だから、1 つの子は、出した出来事が受け取られるまで先へ進まない。
 // 直の子の出来事に escalate があれば、そこで終わり、兄弟を止める（277〜279 行・286〜291 行）。
 //
-// 本物との違い: 本物は、止めた実行の再開のための状態（loadAgentState・endOfAgents・PauseTracker）も持つ。
+// 第 27 回: 子の 1 人が答えを待って止まっても、兄弟は最後まで回す。そのあと「終わった」を書かずに終わる（PauseTracker。本物の 84・114・128〜140 行）。
+//
+// 本物との違い: 本物は、止まった実行の続きを始めるとき、終わった子を飛ばす（loadAgentState・99〜104 行の endOfAgents）。
 // 本物の Aclosing（utils/context_utils.ts）の代わりに、AsyncGenerator の return() で閉じる。声の会話（runLiveImpl）は、本物でも未対応（147 行）。
 // 本物の v2.6.0 では、このクラスに @deprecated が付いている（46〜54 行。Workflow を使うように、と書いてある）。
 import type { Event } from '../events/event.ts';
 import { BaseAgent } from './base_agent.ts';
-import { InvocationContext } from './invocation_context.ts';
+import { InvocationContext, PauseTracker, createBaseAgentState } from './invocation_context.ts';
 
 /** ParallelAgent に付ける印（本物の 21 行） */
 const PARALLEL_AGENT_SIGNATURE_SYMBOL = Symbol.for('google.adk.parallelAgent');
@@ -35,11 +37,24 @@ export class ParallelAgent extends BaseAgent {
       return;
     }
 
+    if (context.isResumable) {
+      context.setAgentState(this.name, { agentState: createBaseAgentState() });
+      yield this.createAgentStateEvent(context);
+      if (context.abortSignal?.aborted) {
+        return;
+      }
+    }
+
     const directSubAgentNames = new Set(this.subAgents.map((subAgent) => subAgent.name));
     const branchAbort = createBranchAbort(context.abortSignal);
+    let escalated = false;
+    const pauseTracker = new PauseTracker();
     try {
       const agentRuns: AsyncGenerator<Event, void, void>[] = [];
       for (const subAgent of this.subAgents) {
+        context.setAgentState(subAgent.name);
+        context.resetSubAgentStates(subAgent.name);
+
         // 子ごとに、枝と止める合図を付けた箱を作る
         const subAgentCtx = createBranchCtxForSubAgent({
           agent: this,
@@ -56,6 +71,10 @@ export class ParallelAgent extends BaseAgent {
           return;
         }
 
+        pauseTracker.observe(context, event);
+        if (asksThisAgentToExit(event, directSubAgentNames)) {
+          escalated = true;
+        }
         yield event;
 
         if (context.abortSignal?.aborted) {
@@ -64,6 +83,19 @@ export class ParallelAgent extends BaseAgent {
       }
     } finally {
       branchAbort.dispose();
+    }
+
+    // 第 27 回: 子の誰かが答えを待っているなら、「終わった」とは書かない
+    if (pauseTracker.shouldPause || context.abortSignal?.aborted) {
+      return;
+    }
+
+    const allSubAgentsFinished = this.subAgents.every(
+      (subAgent) => Object.hasOwn(context.endOfAgents, subAgent.name) && context.endOfAgents[subAgent.name],
+    );
+    if (context.isResumable && (escalated || allSubAgentsFinished)) {
+      context.setAgentState(this.name, { endOfAgent: true });
+      yield this.createAgentStateEvent(context);
     }
   }
 }

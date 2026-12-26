@@ -35,7 +35,8 @@
     "ep23": "node examples/ep23.ts",
     "ep24": "node examples/ep24.ts",
     "ep25": "node examples/ep25.ts",
-    "ep26": "node examples/ep26.ts"
+    "ep26": "node examples/ep26.ts",
+    "ep27": "node examples/ep27.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"

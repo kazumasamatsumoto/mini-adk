@@ -5,7 +5,7 @@
 //   → runAsyncWithPlugins（944〜1020 行）→ runRoot（1162〜1171 行）が agent.runAsync を回し
 //   → processAndAppendEvent（1179〜1222 行）で出来事を足してから yield する。
 //
-// 本物との違い: 再開（resumability）・ワークフロー・ファイル（artifact）・記憶（memory）・圧縮（compaction）・
+// 本物との違い: 止まった実行の再開・ワークフロー・ファイル（artifact）・記憶（memory）・圧縮（compaction）・
 // 実行の記録（telemetry）・道具の後片付け（close）は作っていない。
 // 第 11 回: 状態の変更（stateDelta）を、質問と一緒に渡せるようにした。質問の出来事の actions に載り、appendEvent が state に移す。
 // 第 12 回: 1 回の実行の箱 InvocationContext を作り（本物の 595〜649・805〜813 行）、質問を足す所・エージェント・出来事を足す所に渡す。
@@ -16,11 +16,14 @@
 //   質問が届いたとき … handleNewMessage（本物の 728〜792 行）
 //   回す前 … runAsyncWithPlugins（944〜1020 行）　出来事が流れるたび … processAndAppendEvent（1179〜1222 行）
 //   回した後 … finishRun（1054〜1093 行）　失敗したとき … notifyRunError（1133〜1148 行）。この 2 つは runWithPluginLifecycle（1023〜1052 行）から
+// 第 27 回: 止まるための設定 resumabilityConfig を受け取り、1 回の実行の箱に入れる（本物の 293・645 行）。止まる所を決めるのは、エージェントの側。
+//   係の進み具合だけの出来事（agentState・endOfAgent）は、次の質問の受け手を選ぶときに飛ばす（1693〜1700 行の isAgentStateCheckpointEvent）。
 import type { BaseAgent } from '../agents/base_agent.ts';
 import { InvocationContext, newInvocationContextId, requireAgent } from '../agents/invocation_context.ts';
 import { isLlmAgent } from '../agents/llm_agent.ts';
 import { createRunConfig } from '../agents/run_config.ts';
 import type { RunConfig } from '../agents/run_config.ts';
+import type { ResumabilityConfig } from '../apps/resumability_config.ts';
 import { SessionNotFoundError } from '../errors/session_not_found_error.ts';
 import { createEvent } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
@@ -44,6 +47,8 @@ export interface RunnerConfig {
   autoCreateSession?: boolean;
   /** 第 22 回: この Runner が回す、どのエージェントにも効かせるプラグイン。渡した順に呼ばれる */
   plugins?: BasePlugin[];
+  /** 第 27 回: 答えを待つ間は止まるか。省けば、止まらない（本物の 177 行） */
+  resumabilityConfig?: ResumabilityConfig;
 }
 
 /** Runner.runAsync に渡すもの（本物の 391〜400 行のうち、customMetadata を除いたもの） */
@@ -73,6 +78,7 @@ export class Runner {
   readonly sessionService: BaseSessionService;
   readonly autoCreateSession: boolean;
   readonly pluginManager: PluginManager;
+  readonly resumabilityConfig?: ResumabilityConfig;
 
   constructor(input: RunnerConfig) {
     if (!input.agent) {
@@ -83,6 +89,7 @@ export class Runner {
     this.sessionService = input.sessionService;
     this.autoCreateSession = input.autoCreateSession ?? false;
     this.pluginManager = new PluginManager(input.plugins ?? []);
+    this.resumabilityConfig = input.resumabilityConfig;
   }
 
   /** セッションを引く。autoCreateSession なら、無ければ作る */
@@ -312,6 +319,7 @@ export class Runner {
       runConfig,
       pluginManager: this.pluginManager,
       abortSignal,
+      resumabilityConfig: this.resumabilityConfig,
     });
   }
 
@@ -379,13 +387,13 @@ export class Runner {
  * 根なら根。根でなければ、isRoutableLlmAgent（自分と上の全員が LlmAgent で、親に戻れる）のときだけ、その人。どれでもなければ根。
  * 本物では runner/runner.ts の determineAgentForResumption（1619〜1723 行）。
  * 本物との違い: 本物の Case 1（最後の出来事が関数の結果なら、その関数を呼んだエージェント。再開のため。1624〜1680 行）は作っていない。
- * 本物は、中止の出来事と、再開のための状態だけの出来事も飛ばす（1693〜1700 行）。
+ * 本物は、中止の出来事も飛ばす（1696 行）。係の進み具合だけの出来事は、第 27 回から飛ばす（1697 行）。
  */
 export function determineAgentForResumption(session: Session, rootAgent: BaseAgent): BaseAgent {
   // Case 2: 後ろから見て、最後に話した、移せるエージェント
   for (let i = session.events.length - 1; i >= 0; i--) {
     const event = session.events[i]!;
-    if (event.author === 'user' || !event.author) {
+    if (event.author === 'user' || !event.author || isAgentStateCheckpointEvent(event)) {
       continue;
     }
 
@@ -404,6 +412,11 @@ export function determineAgentForResumption(session: Session, rootAgent: BaseAge
   }
   // Case 3: 根
   return rootAgent;
+}
+
+/** 第 27 回: 係の進み具合だけを載せた、中身の無い出来事か（本物の 1730〜1735 行） */
+function isAgentStateCheckpointEvent(event: Event): boolean {
+  return (event.actions.agentState != null || Boolean(event.actions.endOfAgent)) && !event.content?.parts?.length;
 }
 
 /**
