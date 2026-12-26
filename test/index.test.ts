@@ -3,7 +3,7 @@ import * as miniAdk from '../src/index.ts';
 
 // 入口（src/index.ts）から出しているものを確かめる。回が進むごとに、ここに名前が増える。
 // 型（Content・Part・LlmRequest・LlmResponse・RunCommand など）は実行時には残らないので、ここには出てこない。
-test('入口から出しているクラスと関数（第 24 回の時点）', () => {
+test('入口から出しているクラスと関数（第 25 回の時点）', () => {
   expect(Object.keys(miniAdk).sort()).toEqual([
     'AF_FUNCTION_CALL_ID_PREFIX',
     'AGENT_TRANSFER_LLM_REQUEST_PROCESSOR',
@@ -22,6 +22,7 @@ test('入口から出しているクラスと関数（第 24 回の時点）', (
     'ExitLoopTool',
     'FunctionTool',
     'GLOBAL_SCOPE_KEY',
+    'GlobalInstructionPlugin',
     'INTERNAL_STATE_PREFIX',
     'InMemoryRunner',
     'InMemorySessionService',

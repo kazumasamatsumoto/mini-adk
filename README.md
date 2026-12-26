@@ -46,6 +46,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep22` | 第 22 回 PluginManager | 登録したプラグインを順に呼び、最初に値を返した所で止める `PluginManager`（`registerPlugin`・`getPlugin`・`getPlugins`・`hasPlugins` と、口ごとの `run〜` 14 個）・`PluginCallbackName`・`RunnerConfig.plugins` と `Runner.pluginManager`・`InvocationContext.pluginManager`・`Runner` の `handleNewMessage`・`runAsyncWithPlugins`・`runWithPluginLifecycle`・`finishRun`・`notifyRunError`・`BaseAgent`・`LlmAgent`・`handleFunctionCallsAsync` からの呼び出し・`AgentToolConfig.includePlugins`・`toError`・`isInvocationCancellation` |
 | `ep23` | 第 23 回 LoggingPlugin | 割り込み口ごとに、そこで見えるものを書くプラグイン `LoggingPlugin`（12 個の口。何も差し替えない）・道具の結果が失敗かを見分ける `classifyToolResultError` と `toolResultClassifier`・同じ失敗を 2 回書かないための印 `markToolErrorRecorded` と `popToolErrorRecorded`・書く先 `logger`（`setLogger` で差し替えられる） |
 | `ep24` | 第 24 回 ReflectAndRetryToolPlugin | 失敗した道具を、理由と助言を付けてモデルにやり直させるプラグイン `ReflectAndRetryToolPlugin`（`maxRetries`・`throwExceptionIfRetryExceeded`・`trackingScope`・`reflectionGuidance`・`retryExceededGuidance`・`extractErrorFromResult`・`getScopeKey`）・失敗を数える `ScopedFailureTracker`・`TrackingScope` と `resolveScopeKey`・印の `REFLECT_AND_RETRY_RESPONSE_TYPE`・その印を失敗と見なす `classifyToolResultError` の決まり・`getErrorMessage`・`describeValueType` |
+| `ep25` | 第 25 回 プラグインの残り | 全部のエージェントに同じ指示を足すプラグイン `GlobalInstructionPlugin`（文字なら `{key}` を埋め、関数なら返した文をそのまま使う）。ほかの 3 つ（`ContextFilterPlugin`・`ToolCallIntegrityPlugin`・`SecurityPlugin`）は、本物を読んだだけで、作っていない |
 
 第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
@@ -1101,6 +1102,45 @@ mini-adk にあって、本物の `core/src` に無いもの: `ClaudeCliLlm` と
 
 作らなかったもの: モデルの返事そのものが壊れていたときにやり直させる `ReflectAndRetryModelPlugin`（`core/src/plugins/reflect_retry_model_plugin.ts`。数える係は同じ `ScopedFailureTracker`）。
 
+### 第 25 回 プラグインの残り（`ep25`）
+
+全部のエージェントに、同じ指示を足すプラグイン `GlobalInstructionPlugin` を作りました。
+`new InMemoryRunner({ agent, plugins: [new GlobalInstructionPlugin('お客さまは {user_name} さん。')] })` のように付けます。
+
+指示を書いてから、モデルに届くまで（行は本物の `core/src/`）:
+
+| 順 | 呼ぶ行 | 入る所・返るもの |
+|---|---|---|
+| 1 | `agents/llm_agent.ts` `callLlmAsync` 3125 行 → `handleBeforeModelCallback` 3251 行。文脈と `llmRequest` を渡す | `plugins/plugin_manager.ts` `runCallbacks`（139 行）→ `plugins/global_instruction_plugin.ts` `beforeModelCallback`（45 行） |
+| 2 | 57 行。指示の文を決める | `resolveGlobalInstruction`（102 行）。文字なら `injectSessionState` で `{key}` を埋め（106 行）、関数なら呼んだ答えをそのまま使う（108 行） |
+| 3 | 78 行。`llmRequest.config.systemInstruction` の前に足す | 値は返さない（99 行）。`runCallbacks` は次のプラグインへ進む |
+| 4 | `callLlmAsync` 3135 行。返事が無いので、下へ進む | 3205 行の `generateContentAsync` に、書き換わった同じ `llmRequest` が渡る |
+
+- **返さないのに届く**のは、呼ぶ側と同じ 1 つの `llmRequest` を書き換えているからです。値を返すと、それがモデルの返事になり、モデルは呼ばれません。
+- **何回呼んでも重なりません。** 依頼は、一歩ごとに新しく作るからです（本物の `runOneStepAsync` 2497〜2501 行）。会話（`Session`）にも残りません。
+- **順番で変わるもの**: `LoggingPlugin` より後に付けると、ログには足す前の指示文が出ます（`npm run ep25 -- log first`・`log last`）。2 つ付けるなら、後に付けた方が前に来ます（名前は分ける）。
+- **無い `{key}`** を書くと、モデルを呼ぶ前に投げ、全部のエージェントが止まります（`npm run ep25 -- missing`）。無くてもよいなら `{key?}` と書きます。
+- 指示は頼みごとで、必ず守られるわけではありません。
+
+本物を読んだだけで、**作っていない 3 つ**:
+
+| 本物（`core/src/plugins/`） | していること | 作らない理由 |
+|---|---|---|
+| `context_filter_plugin.ts` `ContextFilterPlugin` | モデルの前で、古い質問のまとまりを `llmRequest.contents` から外す。関数の呼び出しと結果の組は切り離さない | 割り込み方は `GlobalInstructionPlugin` と同じ（同じ口で依頼を書き換える）。残すために印を付ける発言（`staticInstruction` や、読み込んだファイル）が、mini-adk にはまだ無い |
+| `tool_call_integrity_plugin.ts` `ToolCallIntegrityPlugin` | 会話にしまう前に、関数呼び出しへ HMAC の印を付け、実行の前と道具の前に確かめる。合わなければ投げる | mini-adk が道具を動かすのは、モデルが今返した呼び出しだけ（`handleFunctionCallsAsync` を呼ぶ所は 1 か所）。本物のように、会話にしまった呼び出しを後から動かす道（`agents/processors/request_confirmation_llm_request_processor.ts` 156 行など）が、まだ無い。印を入れる `Event.customMetadata` も無い |
+| `security_plugin.ts` `SecurityPlugin` | 道具の前で決まり（`BasePolicyEngine`）に聞き、`ALLOW`・`DENY`・`CONFIRM` に分ける。既定の `InMemoryPolicyEngine` は、全部 `ALLOW` | `CONFIRM` には、止まって人の返事を待つ仕組み（`requestConfirmation`）が要る。mini-adk にはまだ無い |
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/plugins/global_instruction_plugin.ts` | `GlobalInstructionPlugin` | `core/src/plugins/global_instruction_plugin.ts` |
+| `examples/ep25.ts` | 実行例（`npm run ep25 -- plain`・`global`・`func`・`missing`・`log first`・`log last`・`claude off`・`claude on`。`claude` だけが claude を 2 回起動する） | — |
+| `test/ep25_global_instruction_plugin.test.ts` | 上の動きのテスト 23 個 | `core/test/plugins/global_instruction_plugin_test.ts` の同じ場合に合わせた |
+
+本物との違い:
+
+- 本物の指示文は、文字のほかに `Part`・配列・`Content` のこともあり、形ごとに前へ足します（79〜97 行）。mini-adk の指示文は文字だけなので、文字の場合だけを作りました。
+- 本物には、根のエージェントに書く `globalInstruction` という古い項目もあります（使うのをやめる予定。`agents/processors/instructions_llm_request_processor.ts` 111〜127 行）。mini-adk には、はじめからありません。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -1131,6 +1171,7 @@ $ npm run ep21 -- one       # 第 21 回の実行例（コールバックとプ�
 $ npm run ep22 -- order closed record  # 第 22 回の実行例（PluginManager。skip・trace・fail・same も claude を呼ばない。claude は 2 回くらい起動する）
 $ npm run ep23 -- log       # 第 23 回の実行例（LoggingPlugin。plain・naive・classify off・classify on・crash も claude を呼ばない。claude は 2〜3 回起動する）
 $ npm run ep24 -- retry     # 第 24 回の実行例（ReflectAndRetryToolPlugin。claude のほかの場合は claude を呼ばない。claude on は 2〜4 回起動する）
+$ npm run ep25 -- global    # 第 25 回の実行例（GlobalInstructionPlugin。plain・func・missing・log first・log last も claude を呼ばない。claude は 2 回起動する）
 ```
 
 ## 作り
@@ -1147,7 +1188,7 @@ $ npm run ep24 -- retry     # 第 24 回の実行例（ReflectAndRetryToolPlugin
 - `src/sessions/` … 会話の入れ物（`Session`）と、それをしまう係（`InMemorySessionService`。第 9 回から）。状態を読み書きする `State`（第 11 回から）。
 - `src/utils/` … 小さな道具の関数（枝を比べる `isSegmentPrefix`。第 15 回から。細切れを束ねる `StreamingResponseAggregator`。第 17 回から。エージェントのファイルを読む `AgentFile` と、ファイルの読み書き。第 18 回から。記録を書く先 `logger`。第 23 回から）。
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
-- `src/plugins/` … プラグインの形（`BasePlugin`。第 21 回から）と、登録したプラグインを順に呼ぶ `PluginManager`（第 22 回から）。ログを取る `LoggingPlugin`（第 23 回から）。失敗した道具をやり直させる `ReflectAndRetryToolPlugin`（第 24 回から）。
+- `src/plugins/` … プラグインの形（`BasePlugin`。第 21 回から）と、登録したプラグインを順に呼ぶ `PluginManager`（第 22 回から）。ログを取る `LoggingPlugin`（第 23 回から）。失敗した道具をやり直させる `ReflectAndRetryToolPlugin`（第 24 回から）。全部のエージェントに同じ指示を足す `GlobalInstructionPlugin`（第 25 回から）。
 - `src/cli_entrypoint.ts` と `src/cli/` … 端末から動かす `run` コマンド（第 18 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
 - `examples/` … 回ごとの実行例。

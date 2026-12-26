@@ -177,3 +177,6 @@ export {
   resolveScopeKey,
 } from './plugins/_reflect_retry_utils.ts';
 export type { PerItemFailuresCounter, ToolFailureResponse } from './plugins/_reflect_retry_utils.ts';
+
+// 第 25 回: 全部のエージェントに、同じ指示を足す GlobalInstructionPlugin
+export { GlobalInstructionPlugin } from './plugins/global_instruction_plugin.ts';
