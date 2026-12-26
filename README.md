@@ -43,6 +43,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep19` | 第 19 回 まとめ | 新しい部品は無し（`src/` は `ep18` と同じ）。ここまでの部品だけをつなぐ実行例 `examples/ep19.ts`（1 回の質問が通る道を、入った関数の順に書く `trace`・全部の部品を通す `all`）と、作ったもの・作らなかったものの表 |
 | `ep20` | 第 20 回 続編の地図 | 新しい部品は無し（`src/` は `ep19` と同じ）。作らなかった 5 つ（プラグイン・再開・ワークフロー・A2A・ライブ）を、どの順で、今あるどの行につないで作るかの表 |
 | `ep21` | 第 21 回 プラグインとは何か | プラグインの形 `BasePlugin`（`name` と、何もしない割り込み口 14 個。継いで、使う所だけを上書きする）・見分ける `isBasePlugin`。**形だけで、`Runner` はまだプラグインを受け取らない**（登録して呼ぶ係は第 22 回） |
+| `ep22` | 第 22 回 PluginManager | 登録したプラグインを順に呼び、最初に値を返した所で止める `PluginManager`（`registerPlugin`・`getPlugin`・`getPlugins`・`hasPlugins` と、口ごとの `run〜` 14 個）・`PluginCallbackName`・`RunnerConfig.plugins` と `Runner.pluginManager`・`InvocationContext.pluginManager`・`Runner` の `handleNewMessage`・`runAsyncWithPlugins`・`runWithPluginLifecycle`・`finishRun`・`notifyRunError`・`BaseAgent`・`LlmAgent`・`handleFunctionCallsAsync` からの呼び出し・`AgentToolConfig.includePlugins`・`toError`・`isInvocationCancellation` |
 
 第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
@@ -942,6 +943,64 @@ mini-adk にあって、本物の `core/src` に無いもの: `ClaudeCliLlm` と
 
 作らなかったもの: `PluginManager` と `Runner` へのつなぎ（第 22 回）、出来合いのプラグイン（第 23〜25 回）、`App`（本物は `App` にもプラグインを付けられる）。
 
+### 第 22 回 PluginManager（`ep22`）
+
+`Runner` に `plugins` を渡せるようにし、登録したプラグインを順に呼ぶ係 `PluginManager` を作りました。第 21 回で作った 14 個の割り込み口は、すべてつながりました。
+
+回し方は 2 つです（本物の `core/src/plugins/plugin_manager.ts`）:
+
+| 回し方 | 決まり | 使う口 |
+|---|---|---|
+| `runCallbacks`（139〜160 行） | 登録した順に呼ぶ。`undefined` でない値が返ったら、そこで止めて、その値を返す。投げたら、プラグインの名前と口の名前を付けて投げ直す（もとのエラーは `cause`） | 下の 2 つ以外の 12 個 |
+| `runNotificationCallbacks`（163〜177 行） | 全員に知らせる。返した値は使わない。投げても次へ進む | `onAgentErrorCallback`・`onRunErrorCallback` |
+
+止まるのは、その口の、その 1 回だけです。1 つ目のプラグインが `beforeRunCallback` で値を返すと、2 つ目の `beforeRunCallback` は呼ばれませんが、2 つ目の `onEventCallback` や `afterRunCallback` は呼ばれます。
+休みの間は代わりに答えるプラグイン `closed` と、`beforeRunCallback` で記録するプラグイン `record` を付けて、質問を 1 回したとき:
+
+| 付ける順 | 記録 |
+|---|---|
+| `[closed, record]`（`npm run ep22 -- order closed record`） | 0 件 |
+| `[record, closed]`（`npm run ep22 -- order record closed`） | 1 件 |
+
+呼ぶ所（本物の行。`core/src/` の中）:
+
+| 口 | 呼ぶ関数 | 行 | 値を返すと |
+|---|---|---|---|
+| `onUserMessageCallback` | `runner/runner.ts` の `handleNewMessage` | 764〜769 | 質問が差し替わってから、会話にしまわれる |
+| `beforeRunCallback` | 同 `runAsyncWithPlugins` | 948〜951 | エージェントを回さず、それを答えの出来事にする |
+| `onEventCallback` | 同 `processAndAppendEvent` | 1193〜1196 | 会話にしまう前に、出来事が差し替わる（`id`・`invocationId`・`timestamp` は、もとのまま） |
+| `afterRunCallback` | 同 `runWithPluginLifecycle` → `finishRun` | 1045 → 1064 | （返すものは無い） |
+| `onRunErrorCallback` | 同 `runWithPluginLifecycle` → `notifyRunError` | 1040 → 1138〜1141 | （知らせるだけ） |
+| `beforeAgentCallback`・`afterAgentCallback` | `agents/base_agent.ts` の `handleBeforeAgentCallback`・`handleAfterAgentCallback` | 586・654 | 動かさずに答える・出来事を 1 つ足す |
+| `onAgentErrorCallback` | 同 `handleAgentErrorCallback` | 460 | （知らせるだけ） |
+| `beforeModelCallback`・`afterModelCallback` | `agents/llm_agent.ts` の `handleBeforeModelCallback`・`handleAfterModelCallback` | 3251・3351 | モデルを呼ばずに返事にする・返事が差し替わる |
+| `onModelErrorCallback` | 同 `runAndHandleError` | 3439 | エラーの代わりに、それが返事になる |
+| `beforeToolCallback`・`afterToolCallback` | `agents/functions.ts` の `executeSingleFunctionCall` | 613・691 | 道具を動かさずに結果にする・結果が差し替わる |
+| `onToolErrorCallback` | 同 `executeSingleFunctionCall`・`answerUnresolvableCall` | 662・525 | `{ error }` の代わりに、それが結果になる |
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/plugins/plugin_manager.ts` | `PluginManager`・`PluginCallbackName` | `core/src/plugins/plugin_manager.ts` 29〜50・66〜586 行 |
+| `src/runner/runner.ts` | 5 つの口を呼ぶ所 | `core/src/runner/runner.ts`（上の表） |
+| `src/runner/in_memory_runner.ts` | `plugins` を受け取って `Runner` に渡す | `core/src/runner/in_memory_runner.ts` 65・76 行 |
+| `src/agents/invocation_context.ts` | 箱の `pluginManager` | `core/src/agents/invocation_context.ts` 148・400・502 行 |
+| `src/agents/base_agent.ts`・`llm_agent.ts`・`functions.ts` | 9 つの口を呼ぶ所 | 上の表 |
+| `src/tools/agent_tool.ts` | 子の `Runner` に、親のプラグインを渡す（`includePlugins`。既定は `true`） | `core/src/tools/agent_tool.ts` 213・298〜300 行 |
+| `src/utils/error_utils.ts` | `toError`・`isInvocationCancellation` | `core/src/utils/error_utils.ts` 53〜57・60 行〜 |
+| `examples/ep22.ts` | 実行例（`npm run ep22 -- order closed record`・`skip`・`trace`・`fail`・`same`・`claude`） | — |
+| `test/ep22_plugin_manager.test.ts` | 上の動きのテスト 65 個 | `core/test/plugins/plugin_manager_test.ts` などの同じ場合に合わせた |
+
+本物との違い:
+
+- 本物の口は 21 個、mini-adk は 14 個です（残りの 7 個は、第 21 回に書いたとおり）。
+- 本物は、登録したとき・途中で止めたときに `logger` で記録を残します。mini-adk には `logger` が無いので、知らせる先が投げたときなどに `console.error` に書くだけです。
+- エージェントごとの `beforeAgentCallback`・`afterAgentCallback`（コールバックの方）は、mini-adk にまだありません。エージェントの前後は、プラグインだけが割り込めます。
+- 本物では `InvocationContext` の `pluginManager` は省けません。mini-adk は、前の回までの呼び方のために、省けば空の `PluginManager` を作ります。
+- `onModelErrorCallback` の返事は、mini-adk では、もとの出来事（`author`・`id` など）に重ねて出来事にしてから流します。
+- 途中で止めた（abort）ときに、本物が会話に足す中止の出来事（`synthesizeAbortEvents`）と、回した後の圧縮（`runPostInvocationCompaction`）はありません。
+
+作らなかったもの: 出来合いのプラグイン（第 23〜25 回）、`App`（本物は `App` に付けたプラグインを、`Runner` に付けたものより前に並べる。`runner/runner.ts` 286〜288 行）。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -969,6 +1028,7 @@ $ npm run ep17 -- scripted  # 第 17 回の実行例（ストリーミング。m
 $ npm run adk -- run examples/ep18_scripted_agent.ts  # 第 18 回（コマンドから会話する。claude を呼ばない。npm run ep18 は claude のエージェントで、1 行聞くたびに 1〜2 回起動する）
 $ npm run ep19 -- trace     # 第 19 回の実行例（1 回の質問が通る道。all も claude を呼ばない。claude は 1〜2 回起動する）
 $ npm run ep21 -- one       # 第 21 回の実行例（コールバックとプラグインの違い。both・shape・hand も claude を呼ばない）
+$ npm run ep22 -- order closed record  # 第 22 回の実行例（PluginManager。skip・trace・fail・same も claude を呼ばない。claude は 2 回くらい起動する）
 ```
 
 ## 作り
@@ -985,7 +1045,7 @@ $ npm run ep21 -- one       # 第 21 回の実行例（コールバックとプ�
 - `src/sessions/` … 会話の入れ物（`Session`）と、それをしまう係（`InMemorySessionService`。第 9 回から）。状態を読み書きする `State`（第 11 回から）。
 - `src/utils/` … 小さな道具の関数（枝を比べる `isSegmentPrefix`。第 15 回から。細切れを束ねる `StreamingResponseAggregator`。第 17 回から。エージェントのファイルを読む `AgentFile` と、ファイルの読み書き。第 18 回から）。
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
-- `src/plugins/` … プラグインの形（`BasePlugin`。第 21 回から。まだ `Runner` からは呼ばれない）。
+- `src/plugins/` … プラグインの形（`BasePlugin`。第 21 回から）と、登録したプラグインを順に呼ぶ `PluginManager`（第 22 回から）。
 - `src/cli_entrypoint.ts` と `src/cli/` … 端末から動かす `run` コマンド（第 18 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
 - `examples/` … 回ごとの実行例。

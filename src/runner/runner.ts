@@ -5,13 +5,17 @@
 //   → runAsyncWithPlugins（944〜1020 行）→ runRoot（1162〜1171 行）が agent.runAsync を回し
 //   → processAndAppendEvent（1179〜1222 行）で出来事を足してから yield する。
 //
-// 本物との違い: プラグイン・再開（resumability）・ワークフロー・ファイル（artifact）・記憶（memory）・圧縮（compaction）・
+// 本物との違い: 再開（resumability）・ワークフロー・ファイル（artifact）・記憶（memory）・圧縮（compaction）・
 // 実行の記録（telemetry）・道具の後片付け（close）は作っていない。
 // 第 11 回: 状態の変更（stateDelta）を、質問と一緒に渡せるようにした。質問の出来事の actions に載り、appendEvent が state に移す。
 // 第 12 回: 1 回の実行の箱 InvocationContext を作り（本物の 595〜649・805〜813 行）、質問を足す所・エージェント・出来事を足す所に渡す。
 // 第 14 回: 回すのは、渡されたエージェント（木の根）とは限らない。質問を足したあと、determineAgentForResumption で、
 // 最後に話したエージェントを選ぶ（本物の 826〜832 行 → 1619 行〜）。根の agent は BaseAgent にした。
 // 第 17 回: ストリーミングの途中の出来事（partial）は、セッションに足さずに yield だけする（processAndAppendEvent）。
+// 第 22 回: プラグインを束ねる係 PluginManager を持ち、5 か所で呼ぶ。
+//   質問が届いたとき … handleNewMessage（本物の 728〜792 行）
+//   回す前 … runAsyncWithPlugins（944〜1020 行）　出来事が流れるたび … processAndAppendEvent（1179〜1222 行）
+//   回した後 … finishRun（1054〜1093 行）　失敗したとき … notifyRunError（1133〜1148 行）。この 2 つは runWithPluginLifecycle（1023〜1052 行）から
 import type { BaseAgent } from '../agents/base_agent.ts';
 import { InvocationContext, newInvocationContextId, requireAgent } from '../agents/invocation_context.ts';
 import { isLlmAgent } from '../agents/llm_agent.ts';
@@ -22,10 +26,13 @@ import { createEvent } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
 import { createEventActions } from '../events/event_actions.ts';
 import type { Content } from '../genai_types.ts';
+import type { BasePlugin } from '../plugins/base_plugin.ts';
+import { PluginManager } from '../plugins/plugin_manager.ts';
 import type { BaseSessionService } from '../sessions/base_session_service.ts';
 import type { Session } from '../sessions/session.ts';
+import { isInvocationCancellation, toError } from '../utils/error_utils.ts';
 
-/** Runner を作るときに渡すもの。本物の RunnerConfig（126〜201 行）のうち、この回で使う 4 つ */
+/** Runner を作るときに渡すもの。本物の RunnerConfig（126〜201 行）のうち、mini-adk で使うもの */
 export interface RunnerConfig {
   /** アプリの名前。セッションを引く表の 1 段目 */
   appName: string;
@@ -35,6 +42,8 @@ export interface RunnerConfig {
   sessionService: BaseSessionService;
   /** 無いセッションを渡されたら作るか。既定は false（エラーにする） */
   autoCreateSession?: boolean;
+  /** 第 22 回: この Runner が回す、どのエージェントにも効かせるプラグイン。渡した順に呼ばれる */
+  plugins?: BasePlugin[];
 }
 
 /** Runner.runAsync に渡すもの（本物の 391〜400 行のうち、customMetadata を除いたもの） */
@@ -63,6 +72,7 @@ export class Runner {
   readonly agent: BaseAgent;
   readonly sessionService: BaseSessionService;
   readonly autoCreateSession: boolean;
+  readonly pluginManager: PluginManager;
 
   constructor(input: RunnerConfig) {
     if (!input.agent) {
@@ -72,6 +82,7 @@ export class Runner {
     this.agent = input.agent;
     this.sessionService = input.sessionService;
     this.autoCreateSession = input.autoCreateSession ?? false;
+    this.pluginManager = new PluginManager(input.plugins ?? []);
   }
 
   /** セッションを引く。autoCreateSession なら、無ければ作る */
@@ -131,34 +142,151 @@ export class Runner {
     }
 
     // 2. この実行の箱を 1 つ作り、質問を、user の出来事にして足す
-    const invocationContext = this.createInvocationContext({
+    const initialContext = this.createInvocationContext({
       session,
       runConfig,
       invocationId: params.invocationId,
       userContent: newMessage,
       abortSignal: params.abortSignal,
     });
-    await this.appendNewMessageToSession({ newMessage, invocationContext, stateDelta: params.stateDelta });
-    if (invocationContext.abortSignal?.aborted) {
+    const invocationContext = await this.handleNewMessage({
+      newMessage,
+      invocationContext: initialContext,
+      stateDelta: params.stateDelta,
+    });
+    if (!invocationContext) {
       return;
     }
 
     // 第 14 回: 誰に回すかを決める。最後に話したエージェントが、親に戻れるなら、その人に（本物の 828〜832 行）
     invocationContext.agent = this.determineAgentForResumption(invocationContext.session, this.agent);
 
-    // 3. エージェントに箱を渡して回し、出来事を 1 つ受けるたびに足してから yield する
-    for await (const event of requireAgent(invocationContext).runAsync(invocationContext)) {
-      if (invocationContext.abortSignal?.aborted) {
-        break;
-      }
+    // 3. プラグインの割り込みで包んで、エージェントを回す
+    yield* this.runWithPluginLifecycle({
+      invocationContext,
+      execute: () => this.runAsyncWithPlugins(invocationContext),
+    });
+  }
 
-      const outputEvent = await this.processAndAppendEvent({ invocationContext, event });
+  /** 第 22 回: 質問が届いた。プラグインが返せば差し替えてから、セッションに足す。途中で止められたら undefined */
+  private async handleNewMessage(params: {
+    newMessage: Content;
+    invocationContext: InvocationContext;
+    stateDelta?: Record<string, unknown>;
+  }): Promise<InvocationContext | undefined> {
+    const { invocationContext, stateDelta } = params;
+    let message = params.newMessage;
+
+    const pluginUserMessage = await this.pluginManager.runOnUserMessageCallback({
+      userMessage: message,
+      invocationContext,
+    });
+    if (invocationContext.abortSignal?.aborted) {
+      return undefined;
+    }
+
+    let updatedContext = invocationContext;
+    if (pluginUserMessage) {
+      message = pluginUserMessage;
+      updatedContext = invocationContext.clone({ userContent: message });
+    }
+
+    await this.appendNewMessageToSession({
+      newMessage: message,
+      invocationContext: updatedContext,
+      stateDelta,
+    });
+    if (updatedContext.abortSignal?.aborted) {
+      return undefined;
+    }
+
+    return updatedContext;
+  }
+
+  /** 第 22 回: 回す前に、プラグインに聞く。値が返れば、それを答えにして終わる。返らなければ、エージェントを回す */
+  private async *runAsyncWithPlugins(invocationContext: InvocationContext): AsyncGenerator<Event, void, void> {
+    const beforeRunCallbackResponse = await this.pluginManager.runBeforeRunCallback({ invocationContext });
+    if (invocationContext.abortSignal?.aborted) {
+      return;
+    }
+
+    if (beforeRunCallbackResponse) {
+      const earlyExitEvent = createEvent({
+        invocationId: invocationContext.invocationId,
+        author: 'model',
+        content: beforeRunCallbackResponse,
+      });
+      const outputEvent = await this.processAndAppendEvent({ invocationContext, event: earlyExitEvent });
       if (invocationContext.abortSignal?.aborted) {
-        break;
+        return;
       }
 
       yield outputEvent;
+    } else {
+      // エージェントに箱を渡して回し、出来事を 1 つ受けるたびに足してから yield する
+      for await (const event of requireAgent(invocationContext).runAsync(invocationContext)) {
+        if (invocationContext.abortSignal?.aborted) {
+          break;
+        }
+
+        const outputEvent = await this.processAndAppendEvent({ invocationContext, event });
+        if (invocationContext.abortSignal?.aborted) {
+          break;
+        }
+
+        yield outputEvent;
+      }
     }
+  }
+
+  /** 第 22 回: 実行を包む。投げたら onRunError、投げなければ afterRun。受け取る側が途中でやめたときも afterRun */
+  private async *runWithPluginLifecycle({
+    invocationContext,
+    execute,
+  }: {
+    invocationContext: InvocationContext;
+    execute: () => AsyncGenerator<Event, void, void>;
+  }): AsyncGenerator<Event, void, void> {
+    let failed = false;
+    let completed = false;
+    try {
+      yield* execute();
+      completed = true;
+    } catch (error) {
+      if (!isInvocationCancellation(error, invocationContext.abortSignal)) {
+        failed = true;
+        await this.notifyRunError(invocationContext, error);
+      }
+      throw error;
+    } finally {
+      if (!failed) {
+        await this.finishRun({ invocationContext, closingEarly: !completed });
+      }
+    }
+  }
+
+  /** 第 22 回: 回し終わった。afterRun が投げたら onRunError に知らせる。途中でやめた後なら、投げずに書くだけ */
+  private async finishRun({
+    invocationContext,
+    closingEarly,
+  }: {
+    invocationContext: InvocationContext;
+    closingEarly: boolean;
+  }): Promise<void> {
+    try {
+      await this.pluginManager.runAfterRunCallback({ invocationContext });
+    } catch (error) {
+      await this.notifyRunError(invocationContext, error);
+      if (!closingEarly) {
+        throw error;
+      }
+      console.error(`afterRunCallback failed while closing invocation ${invocationContext.invocationId}.`, error);
+    }
+  }
+
+  /** 第 22 回: 実行の失敗を、プラグイン全員に知らせる */
+  private async notifyRunError(invocationContext: InvocationContext, error: unknown): Promise<void> {
+    await this.pluginManager.runOnRunErrorCallback({ invocationContext, error: toError(error) });
   }
 
   /** 次に回すエージェントを決める（本物の 1338〜1347 行） */
@@ -182,6 +310,7 @@ export class Runner {
       session,
       userContent,
       runConfig,
+      pluginManager: this.pluginManager,
       abortSignal,
     });
   }
@@ -209,13 +338,32 @@ export class Runner {
     });
   }
 
-  /** 出来事をセッションに足し、足した出来事を返す（invocationId が無ければ入れる）。第 17 回: partial は足さない（本物の 1212〜1220 行） */
+  /**
+   * 出来事をセッションに足し、足した出来事を返す（invocationId が無ければ入れる）。第 17 回: partial は足さない（本物の 1212〜1220 行）。
+   * 第 22 回: 足す前に、プラグインに見せる。返せば差し替えるが、id・実行の id・時刻は、もとの出来事のもの（本物の 1193〜1208 行）
+   */
   private async processAndAppendEvent(params: {
     invocationContext: InvocationContext;
     event: Event;
   }): Promise<Event> {
     const { invocationContext, event } = params;
-    const outputEvent = event.invocationId ? event : { ...event, invocationId: invocationContext.invocationId };
+    const sourceEvent = event.invocationId ? event : { ...event, invocationId: invocationContext.invocationId };
+    const modifiedEvent = await this.pluginManager.runOnEventCallback({
+      invocationContext,
+      event: sourceEvent,
+    });
+    const partial = modifiedEvent?.partial ?? sourceEvent.partial;
+    const outputEvent = modifiedEvent
+      ? {
+          ...modifiedEvent,
+          id: sourceEvent.id,
+          invocationId: sourceEvent.invocationId,
+          timestamp: sourceEvent.timestamp,
+          author: modifiedEvent.author || sourceEvent.author,
+          branch: modifiedEvent.branch ?? sourceEvent.branch,
+          ...(partial !== undefined ? { partial } : {}),
+        }
+      : sourceEvent;
     if (!outputEvent.partial) {
       await this.sessionService.appendEvent({
         session: invocationContext.session,

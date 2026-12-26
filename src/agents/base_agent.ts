@@ -6,10 +6,18 @@
 //
 // 第 12 回・第 13 回で LlmAgent に書いていた runAsync と createInvocationContext は、本物と同じく、ここに移した。
 //
-// 本物との違い: 本物の BaseAgent は、ワークフローの部品（BaseNode）を継ぎ、エージェントの前後のコールバック
+// 第 22 回: 動く前・動いた後・投げたときに、箱の中のプラグインを呼ぶようにした
+//   （handleBeforeAgentCallback 576〜635 行・handleAfterAgentCallback 644〜701 行・handleAgentErrorCallback 455〜471 行）。
+//
+// 本物との違い: 本物の BaseAgent は、ワークフローの部品（BaseNode）を継ぎ、エージェントごとの前後のコールバック
 // （beforeAgentCallback・afterAgentCallback）・声の会話（runLive）・写し（clone）・再開のための状態（loadAgentState など）・
-// 実行の記録（recordAgentInvocation）も持つ。mini-adk は、木と、回す入口だけ。
+// 実行の記録（recordAgentInvocation）も持つ。mini-adk は、木と、回す入口と、プラグインの割り込みだけ。
+import { createEvent } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
+import { isDefaultEventActions } from '../events/event_actions.ts';
+import type { Content } from '../genai_types.ts';
+import { isInvocationCancellation, toError } from '../utils/error_utils.ts';
+import { Context } from './context.ts';
 import { InvocationContext } from './invocation_context.ts';
 
 /** BaseAgent を作るときに渡すもの（本物の 58〜65 行のうち、コールバックを除いたもの） */
@@ -62,13 +70,89 @@ export abstract class BaseAgent {
   async *runAsync(parentContext: InvocationContext): AsyncGenerator<Event, void, void> {
     const context = this.createInvocationContext(parentContext);
 
-    if (context.endInvocation || parentContext.abortSignal?.aborted) {
-      return;
+    try {
+      const beforeAgentCallbackEvent = await this.handleBeforeAgentCallback(context);
+      if (beforeAgentCallbackEvent) {
+        yield beforeAgentCallbackEvent;
+      }
+
+      if (context.endInvocation || parentContext.abortSignal?.aborted) {
+        return;
+      }
+
+      for await (const event of this.runAsyncImpl(context)) {
+        yield event;
+      }
+
+      if (context.endInvocation || parentContext.abortSignal?.aborted) {
+        return;
+      }
+
+      const afterAgentCallbackEvent = await this.handleAfterAgentCallback(context);
+      if (afterAgentCallbackEvent) {
+        yield afterAgentCallbackEvent;
+      }
+    } catch (error) {
+      if (!isInvocationCancellation(error, context.abortSignal)) {
+        await context.pluginManager.runOnAgentErrorCallback({
+          agent: this,
+          callbackContext: new Context({ invocationContext: context }),
+          error: toError(error),
+        });
+      }
+      throw error;
+    }
+  }
+
+  /** 第 22 回: 動く前。プラグインが返せば、endInvocation を立てて、それを答えの出来事にする */
+  private async handleBeforeAgentCallback(invocationContext: InvocationContext): Promise<Event | undefined> {
+    if (!invocationContext.pluginManager.hasPlugins) {
+      return undefined;
     }
 
-    for await (const event of this.runAsyncImpl(context)) {
-      yield event;
+    const callbackContext = new Context({ invocationContext });
+    const content = await invocationContext.pluginManager.runBeforeAgentCallback({ agent: this, callbackContext });
+    if (invocationContext.abortSignal?.aborted) {
+      return undefined;
     }
+
+    if (content) {
+      invocationContext.endInvocation = true;
+    }
+    return this.createCallbackEvent(invocationContext, callbackContext, content);
+  }
+
+  /** 第 22 回: 動いた後。プラグインが返せば、出来事を 1 つ足す */
+  private async handleAfterAgentCallback(invocationContext: InvocationContext): Promise<Event | undefined> {
+    if (!invocationContext.pluginManager.hasPlugins) {
+      return undefined;
+    }
+
+    const callbackContext = new Context({ invocationContext });
+    const content = await invocationContext.pluginManager.runAfterAgentCallback({ agent: this, callbackContext });
+    if (invocationContext.abortSignal?.aborted) {
+      return undefined;
+    }
+
+    return this.createCallbackEvent(invocationContext, callbackContext, content);
+  }
+
+  /** 返した中身か、書いた actions（state の変更など）があれば、出来事にする。どちらも無ければ undefined */
+  private createCallbackEvent(
+    invocationContext: InvocationContext,
+    callbackContext: Context,
+    content?: Content,
+  ): Event | undefined {
+    if (!content && isDefaultEventActions(callbackContext.eventActions)) {
+      return undefined;
+    }
+    return createEvent({
+      invocationId: invocationContext.invocationId,
+      author: this.name,
+      branch: invocationContext.branch,
+      ...(content ? { content } : {}),
+      actions: callbackContext.eventActions,
+    });
   }
 
   /** 中身。継いだクラスが書く（LlmAgent なら、モデルを呼ぶループ） */

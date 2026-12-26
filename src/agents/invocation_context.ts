@@ -7,11 +7,13 @@
 //
 // 第 14 回: agent の型を BaseAgent にした（移した先のエージェントも、同じ箱の写しで回るため）。
 // 第 15 回: 枝（branch）を足した。ParallelAgent が、子ごとに「親の名前.子の名前」を付けた箱を作る（本物の 130・317・486 行）。
+// 第 22 回: プラグインを束ねる係（pluginManager）を足した。Runner が入れ、写しても同じものを指す（本物の 148・400・502 行）。
 //
-// 本物との違い: 本物は、ファイル・記憶・認証の係、プラグイン、声の会話、再開、圧縮なども持つ。
+// 本物との違い: 本物は、ファイル・記憶・認証の係、声の会話、再開、圧縮なども持つ。
 // mini-adk は、ここまでの回で作ったものだけを持つ。
 import { randomUUID } from 'node:crypto';
 import type { Content } from '../genai_types.ts';
+import { PluginManager } from '../plugins/plugin_manager.ts';
 import type { BaseSessionService } from '../sessions/base_session_service.ts';
 import { createSession } from '../sessions/session.ts';
 import type { Session } from '../sessions/session.ts';
@@ -30,6 +32,8 @@ export interface InvocationContextParams {
   abortSignal?: AbortSignal;
   /** 第 15 回: 枝。ParallelAgent が子ごとに付ける。出来事に写り、getContents が兄弟の枝の出来事を外すのに使う */
   branch?: string;
+  /** 第 22 回: プラグインを束ねる係。本物では省けない。前の回の呼び方のために省けるようにし、省けば、空のものを作る */
+  pluginManager?: PluginManager;
 }
 
 /** モデルを呼んだ回数が上限を超えた */
@@ -73,6 +77,8 @@ export class InvocationContext {
   readonly abortSignal?: AbortSignal;
   /** 第 15 回: 枝（例: fanout.a）。根では undefined */
   readonly branch?: string;
+  /** 第 22 回: プラグインを束ねる係。1 回の実行の間、どのエージェントの箱でも同じもの */
+  readonly pluginManager: PluginManager;
   private readonly invocationCostManager: InvocationCostManager;
 
   constructor(params: InvocationContextParams) {
@@ -85,6 +91,7 @@ export class InvocationContext {
     this.runConfig = params.runConfig;
     this.abortSignal = params.abortSignal;
     this.branch = params.branch;
+    this.pluginManager = params.pluginManager ?? new PluginManager();
     // 写しのもとに数え係があれば、それを使い続ける。新しい実行なら、新しく作る（本物の 526〜528 行）
     this.invocationCostManager =
       (params as { invocationCostManager?: InvocationCostManager }).invocationCostManager ?? new InvocationCostManager();

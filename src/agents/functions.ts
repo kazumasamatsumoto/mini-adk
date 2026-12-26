@@ -8,11 +8,12 @@
 // 第 12 回: 実行の id とエージェントの名前を、InvocationContext から取るようにした（本物の 752・753 行。toolEventAuthor は 71〜73 行）。
 // 第 13 回: 道具の前後のコールバックを呼ぶようにした（前は本物の 623〜637 行、後は 700〜718 行）。
 // コールバックは投げることがあるので、待ち方を Promise.allSettled にした（本物の 917〜946 行。始めた呼び出しが全部終わるのを待ってから投げる）。
+// 第 22 回: コールバックの前に、箱の中のプラグインを呼ぶ（道具の前 612〜617 行・後 690〜696 行・投げたとき 661〜667 行・道具が無いとき 524〜530 行）。
 import type { FunctionCall, FunctionResponse, Part } from '../genai_types.ts';
 import { createEvent, getFunctionCalls } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
 import { mergeEventActions } from '../events/event_actions.ts';
-import type { BaseTool } from '../tools/base_tool.ts';
+import { BaseTool } from '../tools/base_tool.ts';
 import { Context } from './context.ts';
 import { toInvocationContext } from './invocation_context.ts';
 import type { InvocationContext } from './invocation_context.ts';
@@ -58,6 +59,23 @@ function normalizeCallbackResponse(response: unknown): Record<string, unknown> |
 }
 
 /**
+ * 第 22 回: 名前の道具が無いとき、プラグインに見せるための身代わり。動かすと、見つからないというエラーを投げる。
+ * 本物の ToolNotFoundPlaceholder（functions.ts 475〜488 行）。
+ */
+class ToolNotFoundPlaceholder extends BaseTool {
+  private readonly resolutionError: Error;
+
+  constructor(name: string, resolutionError: Error) {
+    super({ name, description: 'Tool not found' });
+    this.resolutionError = resolutionError;
+  }
+
+  override async runAsync(): Promise<never> {
+    throw this.resolutionError;
+  }
+}
+
+/**
  * 関数呼び出し 1 つを動かし、関数の結果の出来事を返す。
  * 道具が見つからない・道具が投げたときも投げずに、エラーの文を結果にする（モデルに失敗を伝え、ループを続けるため）。
  */
@@ -87,53 +105,86 @@ async function executeSingleFunctionCall({
       ? toolsDict[functionCall.name]
       : undefined;
 
+  // 道具には、モデルの引数の写しを渡す（本物も structuredClone）
+  const functionArgs = functionCall.args ? structuredClone(functionCall.args) : {};
+
   if (!tool) {
-    // 本物の answerUnresolvableCall と同じ文
+    // 本物の answerUnresolvableCall（499〜555 行）と同じ文。先にプラグインに聞く
     const toolName = functionCall.name || '<unnamed>';
+    const error = new Error(`Function ${toolName} is not found in the toolsDict.`);
+    const onToolErrorResponse = await invocationContext.pluginManager.runOnToolErrorCallback({
+      tool: new ToolNotFoundPlaceholder(toolName, error),
+      toolArgs: functionArgs,
+      toolContext,
+      error,
+    });
     return buildResponseEvent(
       {
         id: functionCall.id,
         name: toolName,
-        response: { error: `Function ${toolName} is not found in the toolsDict.` },
+        response: onToolErrorResponse ?? { error: error.message },
       },
       toolContext,
       author,
     );
   }
 
-  // 道具には、モデルの引数の写しを渡す（本物も structuredClone）
-  const functionArgs = functionCall.args ? structuredClone(functionCall.args) : {};
+  // 道具の前。先にプラグイン。args は道具と同じものなので、書き換えると道具に届く
+  let functionResponse = normalizeCallbackResponse(
+    await invocationContext.pluginManager.runBeforeToolCallback({ tool, toolArgs: functionArgs, toolContext }),
+  );
 
-  // 道具の前。はじめに何か返したもので止まる。args は道具と同じものなので、書き換えると道具に届く
-  let functionResponse: Record<string, unknown> | undefined;
-  for (const callback of beforeToolCallbacks) {
-    functionResponse = normalizeCallbackResponse(await callback({ tool, args: functionArgs, context: toolContext }));
-    if (functionResponse != null) {
-      break;
+  // プラグインが何も返さなかったときだけ、コールバック。はじめに何か返したもので止まる
+  if (functionResponse == null) {
+    for (const callback of beforeToolCallbacks) {
+      functionResponse = normalizeCallbackResponse(await callback({ tool, args: functionArgs, context: toolContext }));
+      if (functionResponse != null) {
+        break;
+      }
     }
   }
 
-  // 前のコールバックが何も返さなかったときだけ、道具を動かす
+  // プラグインも、前のコールバックも、何も返さなかったときだけ、道具を動かす
   if (functionResponse == null) {
     try {
       const rawFunctionResponse = await tool.runAsync({ args: functionArgs, toolContext });
       functionResponse = normalizeCallbackResponse(rawFunctionResponse) ?? { result: rawFunctionResponse };
     } catch (e: unknown) {
-      // 本物も、プラグインが直さなければ { error: e.message }（674〜681 行）
-      functionResponse = e instanceof Error ? { error: e.message } : { error: e };
+      // プラグインが直さなければ { error: e.message }（本物の 660〜682 行）
+      if (e instanceof Error) {
+        const onToolErrorResponse = await invocationContext.pluginManager.runOnToolErrorCallback({
+          tool,
+          toolArgs: functionArgs,
+          toolContext,
+          error: e,
+        });
+        functionResponse = normalizeCallbackResponse(onToolErrorResponse) ?? { error: e.message };
+      } else {
+        functionResponse = { error: e };
+      }
     }
   }
 
-  // 道具の後。前のコールバックが結果を返したときも、道具が投げたときも呼ぶ
-  for (const callback of afterToolCallbacks) {
-    const alteredFunctionResponse = normalizeCallbackResponse(
-      await callback({ tool, args: functionArgs, context: toolContext, response: functionResponse }),
-    );
-    if (alteredFunctionResponse != null) {
-      functionResponse = alteredFunctionResponse;
-      break;
+  // 道具の後。先にプラグイン、次にコールバック。前で結果が返ったときも、道具が投げたときも呼ぶ
+  let alteredFunctionResponse = normalizeCallbackResponse(
+    await invocationContext.pluginManager.runAfterToolCallback({
+      tool,
+      toolArgs: functionArgs,
+      toolContext,
+      result: functionResponse,
+    }),
+  );
+  if (alteredFunctionResponse == null) {
+    for (const callback of afterToolCallbacks) {
+      alteredFunctionResponse = normalizeCallbackResponse(
+        await callback({ tool, args: functionArgs, context: toolContext, response: functionResponse }),
+      );
+      if (alteredFunctionResponse != null) {
+        break;
+      }
     }
   }
+  functionResponse = alteredFunctionResponse ?? functionResponse;
 
   return buildResponseEvent(
     { id: functionCall.id, name: tool.name, response: functionResponse },

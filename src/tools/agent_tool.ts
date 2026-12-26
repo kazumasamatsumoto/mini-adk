@@ -9,7 +9,7 @@
 //
 // 本物との違い:
 // - 包んだエージェントの inputSchema・outputSchema（引数を JSON で渡し、答えを JSON として確かめる）は作っていない（mini-adk の LlmAgent に無いため）。
-// - 子の Runner に渡す係のうち、ファイル（artifact）・記憶（memory）・認証（credential）・プラグイン・キャッシュの設定は無い（mini-adk に無いため）。
+// - 子の Runner に渡す係のうち、ファイル（artifact）・記憶（memory）・認証（credential）・キャッシュの設定は無い（mini-adk に無いため）。
 // - 検索の根拠（groundingMetadata）を state に写す propagateGroundingMetadata は無い。
 // - 宣言に返り値の形（response）を足す Vertex AI 向けの分かれ道（245〜250 行）は無い。
 // - 子の流れを閉じる包み Aclosing の代わりに、for await を使う（抜けると return() が呼ばれて閉じる）。
@@ -32,6 +32,9 @@ export interface AgentToolConfig {
    * 書くと、親の関数の結果の出来事が「最後の答え」に見え（isFinalResponse）、親のループが止まってしまうため。
    */
   skipSummarization?: boolean;
+
+  /** 第 22 回: 子の Runner に、親のプラグインを渡すか。既定は true（本物の 213 行） */
+  includePlugins?: boolean;
 }
 
 /** AgentTool に付ける印（instanceof でなく印で見分ける。本物の 127 行） */
@@ -58,6 +61,8 @@ export class AgentTool extends BaseTool {
 
   private readonly skipSummarization: boolean;
 
+  private readonly includePlugins: boolean;
+
   constructor(config: AgentToolConfig) {
     super({
       name: config.agent.name,
@@ -65,6 +70,7 @@ export class AgentTool extends BaseTool {
     });
     this.agent = config.agent;
     this.skipSummarization = config.skipSummarization || false;
+    this.includePlugins = config.includePlugins ?? true;
   }
 
   /** 宣言。引数は request の文字 1 つ（本物の 229〜242 行。inputSchema が無いとき） */
@@ -111,6 +117,8 @@ export class AgentTool extends BaseTool {
       appName: childAppName,
       agent: this.agent,
       sessionService: new InMemorySessionService(),
+      // 第 22 回: 親のプラグインを、子のエージェントにも効かせる（本物の 298〜300 行）
+      plugins: this.includePlugins ? [...toolContext.invocationContext.pluginManager.getPlugins()] : undefined,
     });
 
     // 3. 親の state を写して、子のセッションを作る。temp: と _adk で始まるキーは写さない

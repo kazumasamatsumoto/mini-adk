@@ -25,7 +25,7 @@
 //
 // 第 13 回: モデルの前後のコールバック（handleBeforeModelCallback・handleAfterModelCallback。本物の 3237〜3279・3331〜3411 行）を足した。
 // 道具の前後のコールバックは、canonicalBeforeToolCallbacks・canonicalAfterToolCallbacks を handleFunctionCallsAsync に渡す（2909〜2915 行）。
-// 本物は、コールバックの前に、プラグインの同じ名前のものを先に呼ぶ。mini-adk には、プラグインが無い。
+// 本物は、コールバックの前に、プラグインの同じ名前のものを先に呼ぶ（第 22 回から、mini-adk も同じ）。
 //
 // 第 14 回: BaseAgent を継ぐようにした（runAsync と createInvocationContext は BaseAgent に移した）。subAgents を渡せる。
 // 一歩ごとに、移せる相手がいれば、依頼に transfer_to_agent の道具と相手の一覧を足す（AGENT_TRANSFER_LLM_REQUEST_PROCESSOR）。
@@ -367,7 +367,12 @@ export class LlmAgent extends BaseAgent {
       }
     };
 
-    for await (const event of this.runAndHandleError(responsesGenerator.call(this), invocationContext)) {
+    for await (const event of this.runAndHandleError(
+      responsesGenerator.call(this),
+      invocationContext,
+      llmRequest,
+      modelResponseEvent,
+    )) {
       yield event;
     }
   }
@@ -504,13 +509,26 @@ export class LlmAgent extends BaseAgent {
     }
   }
 
-  /** モデルの前。前から順に呼び、はじめに返ってきた返事を返す。誰も返さなければ undefined */
+  /** モデルの前。先にプラグイン（第 22 回）、次にコールバックを前から順に呼び、はじめに返ってきた返事を返す。誰も返さなければ undefined */
   private async handleBeforeModelCallback(
     invocationContext: InvocationContext,
     llmRequest: LlmRequest,
     modelResponseEvent: Event,
   ): Promise<LlmResponse | undefined> {
     const callbackContext = new Context({ invocationContext, eventActions: modelResponseEvent.actions });
+
+    // プラグインが先。返事があれば、コールバックは呼ばない（本物の 3249〜3261 行）
+    const beforeModelCallbackResponse = await invocationContext.pluginManager.runBeforeModelCallback({
+      callbackContext,
+      llmRequest,
+    });
+    if (invocationContext.abortSignal?.aborted) {
+      return undefined;
+    }
+    if (beforeModelCallbackResponse) {
+      return beforeModelCallbackResponse;
+    }
+
     for (const callback of this.canonicalBeforeModelCallbacks) {
       const callbackResponse = await callback({ context: callbackContext, request: llmRequest });
       if (callbackResponse) {
@@ -527,6 +545,19 @@ export class LlmAgent extends BaseAgent {
     modelResponseEvent: Event,
   ): Promise<LlmResponse | undefined> {
     const callbackContext = new Context({ invocationContext, eventActions: modelResponseEvent.actions });
+
+    // プラグインが先（本物の 3349〜3374 行）
+    const afterModelCallbackResponse = await invocationContext.pluginManager.runAfterModelCallback({
+      callbackContext,
+      llmResponse,
+    });
+    if (invocationContext.abortSignal?.aborted) {
+      return undefined;
+    }
+    if (afterModelCallbackResponse) {
+      return inheritUnsetModelFields(llmResponse, afterModelCallbackResponse);
+    }
+
     for (const callback of this.canonicalAfterModelCallbacks) {
       const callbackResponse = await callback({ context: callbackContext, response: llmResponse });
       if (callbackResponse) {
@@ -536,10 +567,15 @@ export class LlmAgent extends BaseAgent {
     return undefined;
   }
 
-  /** 包んだ流れが Error を投げたら、errorCode・errorMessage の出来事にする（本物の 3413〜3484 行。プラグインは無し） */
+  /**
+   * 包んだ流れが Error を投げたら、errorCode・errorMessage の出来事にする（本物の 3413〜3484 行）。
+   * 第 22 回: 先にプラグインに聞き、返事があれば、それを出来事にする。本物は、プラグインの返事をそのまま流す（3446 行）
+   */
   protected async *runAndHandleError(
     responseGenerator: AsyncGenerator<Event, void, void>,
     invocationContext: InvocationContext,
+    llmRequest: LlmRequest,
+    modelResponseEvent: Event,
   ): AsyncGenerator<Event, void, void> {
     try {
       for await (const response of responseGenerator) {
@@ -549,6 +585,16 @@ export class LlmAgent extends BaseAgent {
       if (!(modelError instanceof Error)) {
         throw modelError;
       }
+      const onModelErrorCallbackResponse = await invocationContext.pluginManager.runOnModelErrorCallback({
+        callbackContext: new Context({ invocationContext, eventActions: modelResponseEvent.actions }),
+        llmRequest,
+        error: modelError,
+      });
+      if (onModelErrorCallbackResponse) {
+        yield createEvent({ ...modelResponseEvent, ...onModelErrorCallbackResponse });
+        return;
+      }
+
       let errorCode = 'UNKNOWN_ERROR';
       let errorMessage = modelError.message;
       try {
