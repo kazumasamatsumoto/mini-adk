@@ -145,3 +145,6 @@ export type { ClaudeStreamArgsParams, ClaudeStreamMessage, StreamCommand } from 
 
 // 第 18 回: コマンドラインから動かす（adk run にあたるもの）。コマンドの本体は src/cli_entrypoint.ts → src/cli/（本物でも別のパッケージ @google/adk-devtools なので、ここからは出さない）
 export { isBaseAgent } from './agents/base_agent.ts';
+
+// 第 21 回: プラグインの形 BasePlugin（形だけ。登録して呼ぶ PluginManager と、Runner へのつなぎは第 22 回）
+export { BasePlugin, isBasePlugin } from './plugins/base_plugin.ts';

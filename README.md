@@ -42,6 +42,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep18` | 第 18 回 コマンドラインから動かす | `run` コマンド（`npm run adk -- run <エージェントのファイル>`）。入口 `src/cli_entrypoint.ts` → 引数を読む `createProgram` → `runAgent`・ファイルからエージェントを取り出す `AgentFile.load` と `isBaseAgent`・1 行ずつ聞く `runInteractively` と `getUserInput`・答えを書く `printEvent`・質問をファイルで渡す `--replay`・会話を残す `--save_session` と `--session_id`・続ける `--resume` |
 | `ep19` | 第 19 回 まとめ | 新しい部品は無し（`src/` は `ep18` と同じ）。ここまでの部品だけをつなぐ実行例 `examples/ep19.ts`（1 回の質問が通る道を、入った関数の順に書く `trace`・全部の部品を通す `all`）と、作ったもの・作らなかったものの表 |
 | `ep20` | 第 20 回 続編の地図 | 新しい部品は無し（`src/` は `ep19` と同じ）。作らなかった 5 つ（プラグイン・再開・ワークフロー・A2A・ライブ）を、どの順で、今あるどの行につないで作るかの表 |
+| `ep21` | 第 21 回 プラグインとは何か | プラグインの形 `BasePlugin`（`name` と、何もしない割り込み口 14 個。継いで、使う所だけを上書きする）・見分ける `isBasePlugin`。**形だけで、`Runner` はまだプラグインを受け取らない**（登録して呼ぶ係は第 22 回） |
 
 第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
@@ -889,6 +890,58 @@ mini-adk にあって、本物の `core/src` に無いもの: `ClaudeCliLlm` と
 
 続編でも作らないもの: 道具の束と MCP、ファイル（`artifacts/`）、記憶（`memory/`）、`skills/`、計画（`planners/`）など。
 
+### 第 21 回 プラグインとは何か（`ep21`）
+
+プラグインは、`Runner` に 1 回付ければ、その `Runner` が回すどのエージェントにも効く割り込みです。この回は、その形 `BasePlugin` だけを作りました。
+**このタグの時点では、`Runner` もエージェントも、まだプラグインを呼びません。** `RunnerConfig` に `plugins` が無いので、渡すと型の確認で止まります。登録して呼ぶ係（`PluginManager`）と、つなぎは第 22 回です。
+
+第 13 回のコールバックとの違い（本物の `core/src` で確かめたもの）:
+
+| | コールバック | プラグイン |
+|---|---|---|
+| 付ける所 | エージェント 1 つ（`agents/llm_agent.ts` 1175〜1178 行の `this.beforeModelCallback = config.beforeModelCallback` など） | `Runner`（`runner/runner.ts` 152 行の `plugins`。287〜288 行で `PluginManager` に渡す） |
+| 呼ぶ側が読む所 | 自分の項目 `this`（3264 行の `this.canonicalBeforeModelCallbacks`） | 実行の箱（3251 行の `invocationContext.pluginManager`） |
+| 効く範囲 | 付けたエージェントだけ | その実行で動く全部のエージェント |
+| 形 | 関数（配列でもよい） | `BasePlugin` を継いだクラス。名前（`name`）を持ち、いくつもの割り込みで `this` を共有できる |
+| 割り込み口 | 6 個（エージェント・モデル・道具の、前と後） | 21 個（`plugins/plugin_manager.ts` 29〜50 行の `PluginCallbackName`） |
+| 呼ばれる順 | 後 | 先。値を返すと、エージェントのコールバックは呼ばれない（`llm_agent.ts` 3259〜3261 行の `return` が、3264 行の `for` より上にある） |
+
+全部のエージェントに効くのは、箱が配られるからです。`Runner` が `pluginManager` を入れた箱を 1 つ作り（`runner/runner.ts` 643 行）、エージェントは動き出すときに、その箱を自分用に写します
+（`agents/base_agent.ts` 335 行 → 545〜548 行の `{...parentContext, agent: this}`）。差し替わるのは `agent` だけなので、`pluginManager` は、どのエージェントでも同じものです。
+`transfer_to_agent` で移した相手も、同じ箱を受け取ります（`llm_agent.ts` 2996 行）。`AgentTool` は子のために新しい `Runner` を作りますが、既定では、親のプラグインをそのまま渡します（`tools/agent_tool.ts` 213・298〜300 行）。
+
+`BasePlugin` の割り込み口は、どれも `return;` だけの、中身のあるメソッドです（抽象メソッドではない）。だから、継いだクラスは使う所だけを上書きすればよく、呼ぶ側は、上書きしたかを確かめずに呼べます。
+戻り値の決まりはコールバックと同じで、`undefined` なら「そのまま進む」、値なら「それを使う」です。引数の名前は少し違います。
+
+| 割り込み口 | コールバックの引数 | プラグインの引数 |
+|---|---|---|
+| `beforeModelCallback` | `context`・`request` | `callbackContext`・`llmRequest` |
+| `afterModelCallback` | `context`・`response` | `callbackContext`・`llmResponse` |
+| `beforeToolCallback` | `tool`・`args`・`context` | `tool`・`toolArgs`・`toolContext` |
+| `afterToolCallback` | `tool`・`args`・`context`・`response` | `tool`・`toolArgs`・`toolContext`・`result` |
+
+店番（`shop`）が在庫の係（`stock`）に移して答えさせ、モデルが 3 回呼ばれる例で、記録に残った回数（`npm run ep21 -- one` など）:
+
+| 付け方 | 残った回数 |
+|---|---|
+| コールバックを `shop` にだけ付ける（`one`） | 1 回 |
+| 同じコールバックを 2 人に付ける（`both`） | 3 回 |
+| プラグイン 1 つを、2 人のコールバックに手で渡す（`hand`） | 3 回（道具も、同じプラグインが 2 回と数えた） |
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/plugins/base_plugin.ts` の `BasePlugin` | `name` と、割り込み口 14 個 | `core/src/plugins/base_plugin.ts` 137〜547 行 |
+| 同じファイルの `isBasePlugin` | プラグインの目印（`Symbol.for('google.adk.basePlugin')`）で見分ける | 34〜50・552〜558 行 |
+| `examples/ep21.ts` | 実行例（`npm run ep21 -- one`・`both`・`shape`・`hand`。どれも claude を呼ばない） | — |
+| `test/ep21_base_plugin.test.ts` | 上の動きのテスト 29 個（`BasePlugin` の確かめる中身は、本物のテスト `core/test/plugins/base_plugin_test.ts` の同じ名前の場合に合わせた） | — |
+
+本物との違い:
+
+- 割り込み口は、本物の 21 個のうち 14 個です。相手がまだ無い 7 個は作っていません: ワークフローのノードの前後（`beforeNodeCallback`・`afterNodeCallback`）、履歴の圧縮の前後（`beforeContextCompaction`・`afterContextCompaction`）、
+  道具を選ぶ前（`beforeToolSelection`）、内部用の `resolveModelOverride`・`beforeModelCall`。この最後の 2 つだけは、本物でも、無くてもよい形（`?`）です。
+
+作らなかったもの: `PluginManager` と `Runner` へのつなぎ（第 22 回）、出来合いのプラグイン（第 23〜25 回）、`App`（本物は `App` にもプラグインを付けられる）。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -915,6 +968,7 @@ $ npm run ep16 -- call      # 第 16 回の実行例（エージェントを道�
 $ npm run ep17 -- scripted  # 第 17 回の実行例（ストリーミング。mode・tool も claude を呼ばない。raw・claude は 2 回ずつ起動する）
 $ npm run adk -- run examples/ep18_scripted_agent.ts  # 第 18 回（コマンドから会話する。claude を呼ばない。npm run ep18 は claude のエージェントで、1 行聞くたびに 1〜2 回起動する）
 $ npm run ep19 -- trace     # 第 19 回の実行例（1 回の質問が通る道。all も claude を呼ばない。claude は 1〜2 回起動する）
+$ npm run ep21 -- one       # 第 21 回の実行例（コールバックとプラグインの違い。both・shape・hand も claude を呼ばない）
 ```
 
 ## 作り
@@ -931,6 +985,7 @@ $ npm run ep19 -- trace     # 第 19 回の実行例（1 回の質問が通る�
 - `src/sessions/` … 会話の入れ物（`Session`）と、それをしまう係（`InMemorySessionService`。第 9 回から）。状態を読み書きする `State`（第 11 回から）。
 - `src/utils/` … 小さな道具の関数（枝を比べる `isSegmentPrefix`。第 15 回から。細切れを束ねる `StreamingResponseAggregator`。第 17 回から。エージェントのファイルを読む `AgentFile` と、ファイルの読み書き。第 18 回から）。
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
+- `src/plugins/` … プラグインの形（`BasePlugin`。第 21 回から。まだ `Runner` からは呼ばれない）。
 - `src/cli_entrypoint.ts` と `src/cli/` … 端末から動かす `run` コマンド（第 18 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
 - `examples/` … 回ごとの実行例。
