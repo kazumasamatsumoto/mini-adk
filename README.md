@@ -41,8 +41,9 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep17` | 第 17 回 ストリーミング | 返事の届け方 `StreamingMode`（`NONE`・`SSE`・`BIDI`）と `RunConfig.streamingMode`・`LlmResponse.partial`（出来事にも載る）・`SSE` なら `stream = true` でモデルを呼ぶ `callLlmAsync`・partial の出来事を足さない `appendEvent` と `processAndAppendEvent`・partial を最後の答えにしない `isFinalResponse`・partial の関数呼び出しを動かさない `postprocess`・細切れを束ねる `StreamingResponseAggregator`・`ClaudeCliLlm` の stream の枝（`buildClaudeStreamArgs`・`streamCommand`・`parseClaudeStreamLine`・`toStreamResponse`） |
 | `ep18` | 第 18 回 コマンドラインから動かす | `run` コマンド（`npm run adk -- run <エージェントのファイル>`）。入口 `src/cli_entrypoint.ts` → 引数を読む `createProgram` → `runAgent`・ファイルからエージェントを取り出す `AgentFile.load` と `isBaseAgent`・1 行ずつ聞く `runInteractively` と `getUserInput`・答えを書く `printEvent`・質問をファイルで渡す `--replay`・会話を残す `--save_session` と `--session_id`・続ける `--resume` |
 | `ep19` | 第 19 回 まとめ | 新しい部品は無し（`src/` は `ep18` と同じ）。ここまでの部品だけをつなぐ実行例 `examples/ep19.ts`（1 回の質問が通る道を、入った関数の順に書く `trace`・全部の部品を通す `all`）と、作ったもの・作らなかったものの表 |
+| `ep20` | 第 20 回 続編の地図 | 新しい部品は無し（`src/` は `ep19` と同じ）。作らなかった 5 つ（プラグイン・再開・ワークフロー・A2A・ライブ）を、どの順で、今あるどの行につないで作るかの表 |
 
-シリーズはこの 19 回で終わりです。
+第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
 ## 回ごとの中身
 
@@ -846,6 +847,47 @@ mini-adk にあって、本物の `core/src` に無いもの: `ClaudeCliLlm` と
 |---|---|
 | `examples/ep19.ts` | 実行例（`npm run ep19 -- trace`・`claude`・`all`。`claude` だけが claude を 1〜2 回起動する） |
 | `test/ep19_whole.test.ts` | 上の動きのテスト 5 個（`claude` は呼ばない。node で実行例を本当に起動して確かめる） |
+
+### 第 20 回 続編の地図（`ep20`）
+
+新しい部品は足していません（`src/` は `ep19` と同じ）。第 19 回で「作らなかったもの」に入れた 5 つを、第 21 回から順に足していくための地図です。
+**この表にあるものは、このタグの時点では、まだ 1 つも作っていません。** 行の番号は、本物が v2.6.0（3e23741）の `core/src`、mini-adk がこのタグの `src` のものです。
+
+5 つの置き場所と大きさ（本物の `core/src`。`wc -l` の行数で、空行とコメントを含む。`core/src` にテストは入っていない）:
+
+| 作るもの | 何か | 本物の置き場所 | 大きさ |
+|---|---|---|---|
+| プラグイン | `Runner` に付けて、どのエージェントにも効く割り込み | `plugins/` | 13 個・7,621 行 |
+| 再開 | 答えがすぐに出ない道具で止まり、あとから届いた返事で続ける | `tools/long_running_tool.ts`・`apps/resumability_config.ts`。残りは `runner/runner.ts`・`agents/` などの中 | 専用のファイルは 2 個・88 行 |
+| ワークフロー | 進む順番を、モデルではなく自分がグラフで決める | `workflow/` | 32 個・7,096 行 |
+| A2A | 別のプロセスで動くエージェントと話すための約束 | `a2a/` | 16 個・6,109 行 |
+| ライブ | 送りながら受け取る、声や映像のやりとり | `agents/live_request_queue.ts`・`models/base_llm_connection.ts` など。残りは `runner/runner.ts`・`agents/llm_agent.ts` の中 | 専用のファイルのうち、おもな 4 個・688 行 |
+
+どの順で、どこにつなぐか:
+
+| 順 | 作るもの（回） | 本物で、呼ぶ行 → 入る関数 | mini-adk で、つなぐ所 |
+|---|---|---|---|
+| 1 | プラグイン（第 21〜25 回） | `agents/llm_agent.ts` 3251 → `plugins/plugin_manager.ts` の `runBeforeModelCallback` 532 → `runCallbacks` 139。`Runner` は 288 で `PluginManager` を作り、643 で実行の箱に入れる | `src/runner/runner.ts` の `constructor` 67・`createInvocationContext` 178、`src/agents/llm_agent.ts` 513 と 514 の間（モデルの前）・529 と 530 の間（モデルの後）、`src/agents/functions.ts` 108（道具の前）・127（道具の後）、`src/runner/runner.ts` 218（出来事 1 つごと） |
+| 2 | 再開（第 26〜28 回） | 印を付ける: `agents/llm_agent.ts` 2844 → `agents/functions.ts` の `getLongRunningFunctionCalls` 99。返事の届け先: `runner/runner.ts` 829 → `determineAgentForResumption` 1619 の Case 1。続きの箱: `runner/runner.ts` 549 → `setupContextForResumedInvocation` 850 | `src/tools/base_tool.ts` 33（`isLongRunning` を足す）、`src/agents/llm_agent.ts` 397（印）、`src/agents/functions.ts` 120（何も返さなかったときを分ける）、`src/runner/runner.ts` 129・134（続きの箱）・236（返事の届け先）。止める側の `isFinalResponse`（`src/events/event.ts` 74）は、もうある |
+| 3 | ワークフロー（第 29〜34 回） | `runner/runner.ts` の `runRoot` 1167 → `workflow/run_node_as_invocation.ts` 51 → `workflow/node_context.ts` の `runNode` 279 → `workflow/node_runner.ts` の `executeChildNode` 104 → `workflow/base_node.ts` の `run` 166 → `workflow/workflow.ts` の `runLoop` 336。エージェントもノードになる（`agents/base_agent.ts` 101・395） | `src/runner/runner.ts` 150（エージェントか、ワークフローかで分ける）、`src/agents/base_agent.ts` 38（エージェントをノードとして動かせるようにする） |
+| 4 | A2A（第 35〜39 回） | 呼ぶ側: `agents/base_agent.ts` 349 → `a2a/a2a_remote_agent.ts` の `RemoteA2AAgent.runAsyncImpl` 312。受ける側: `a2a/agent_executor.ts` の `execute` 199 → `runner/runner.ts` の `runAsync` 391 | 呼ぶ側: `src/agents/base_agent.ts` 75 の `runAsyncImpl` を、通信で書くクラスを足す（呼ぶ行 69 はそのまま）。受ける側: `src/runner/runner.ts` 111 の `runAsync` を、外から呼ぶ |
+| 5 | ライブ（第 40 回。概要だけで、作らない） | 別の入口 `Runner.runLive`（`runner/runner.ts` 1380）→ 1504 → `agents/base_agent.ts` の `runLive` 409 → `agents/llm_agent.ts` の `runLiveFlow` 1802 → `llm.connect` 1880 | つなぐ所が無い。`src/runner/runner.ts` に `runLive` が無く、`src/models/base_llm.ts` の口は、依頼を 1 つ渡して返事をもらう `generateContentAsync` 26 だけ |
+
+第 41 回で、足した部品を全部通し、本物ともう一度比べます。
+
+この順にしたわけ: 本物のソースで、あとの部品が前の部品を使っています。
+
+- ワークフロー → プラグイン: `workflow/node_runner.ts` 223・293 が、ノードの前後で `pluginManager` を呼ぶ。
+- ワークフロー → 再開: ノードが人に聞いて止まるときの出来事に、`longRunningToolIds` の印を使う（`workflow/utils/hitl_utils.ts` 76、読むのは `workflow/node_runner.ts` 437）。
+- A2A → 再開: 送る形に直すときに、同じ印を渡す（`a2a/agent_executor.ts` 332）。
+- A2A → ワークフロー: 公開できるのは、エージェントかワークフロー（`a2a/agent_to_a2a.ts` 397 の `RunnableRoot`）。
+
+プラグインと再開の間には、この向きの決め手は見つかりませんでした。今ある関数の間に行を足すだけで済むプラグインを、先にします。
+ライブを作らないのは、`connect` で本当につなぐのが Gemini のライブの API（`models/google_llm.ts` 486）で、これを動かすには Gemini の API キーが要るためです。
+
+新しいライブラリは入れません（依存は `zod` だけのまま）。A2A は、本物が `@a2a-js/sdk` と `express` に任せている所を、約束の形の型と Node.js の標準（`node:http`・`fetch`）で書く予定です。
+
+続編でも作らないもの: 道具の束と MCP、ファイル（`artifacts/`）、記憶（`memory/`）、`skills/`、計画（`planners/`）など。
 
 ## 使い方
 
