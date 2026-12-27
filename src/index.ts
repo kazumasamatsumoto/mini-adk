@@ -218,3 +218,11 @@ export { InvocationAbortedError, NodeReportedError, NodeTimeoutError } from './w
 export { AsyncQueue } from './utils/async_queue.ts';
 export { isEvent } from './events/event.ts';
 export type { NodeInfo, Route, RouteKey } from './events/event.ts';
+
+// 第 31 回: 関数をノードにする FunctionNode と、直す入口 node。エージェント（BaseAgent）も、ノード（BaseNode）になった
+export { FunctionNode } from './workflow/nodes/function_node.ts';
+export type { FunctionNodeConfig, FunctionNodeHandler, FunctionNodeResult } from './workflow/nodes/function_node.ts';
+export { node } from './workflow/node.ts';
+export type { NodeOptions } from './workflow/node.ts';
+export type { RunnableNode } from './workflow/graph.ts';
+export { NodeSchemaValidationError } from './workflow/errors.ts';

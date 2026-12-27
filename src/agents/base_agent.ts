@@ -11,7 +11,9 @@
 // 第 27 回: 係の進み具合（agentStates・endOfAgents）を、出来事にして流す createAgentStateEvent（245〜266 行）。
 // 第 28 回: 控えてある自分の進み具合を読む loadAgentState（219〜236 行）。続きから動かすとき、どこから始めるかを決めるのに使う。
 //
-// 本物との違い: 本物の BaseAgent は、ワークフローの部品（BaseNode）を継ぎ、エージェントごとの前後のコールバック
+// 第 31 回: ワークフローの部品（BaseNode）を継ぐようにした（99〜101 行）。ノードとして動かされたときの中身は runImpl（395〜400 行）。
+//
+// 本物との違い: 本物の BaseAgent は、エージェントごとの前後のコールバック
 // （beforeAgentCallback・afterAgentCallback）・声の会話（runLive）・写し（clone）・
 // 実行の記録（recordAgentInvocation）も持つ。mini-adk は、木と、回す入口と、プラグインの割り込みだけ。
 import { createEvent } from '../events/event.ts';
@@ -19,12 +21,15 @@ import type { Event } from '../events/event.ts';
 import { createEventActions, isDefaultEventActions } from '../events/event_actions.ts';
 import type { Content } from '../genai_types.ts';
 import { isInvocationCancellation, toError } from '../utils/error_utils.ts';
+import { BaseNode } from '../workflow/base_node.ts';
+import type { BaseNodeConfig } from '../workflow/base_node.ts';
+import type { NodeContext } from '../workflow/node_context.ts';
 import { Context } from './context.ts';
 import { InvocationContext, createBaseAgentState } from './invocation_context.ts';
 import type { BaseAgentState } from './invocation_context.ts';
 
 /** BaseAgent を作るときに渡すもの（本物の 58〜65 行のうち、コールバックを除いたもの） */
-export interface BaseAgentConfig {
+export interface BaseAgentConfig extends BaseNodeConfig {
   name: string;
   /** 何の係か。ほかのエージェントが、移す相手を選ぶときに読む */
   description?: string;
@@ -46,18 +51,15 @@ export function isBaseAgent(obj: unknown): obj is BaseAgent {
   );
 }
 
-export abstract class BaseAgent {
+export abstract class BaseAgent extends BaseNode {
   readonly [BASE_AGENT_SIGNATURE_SYMBOL] = true;
-  readonly name: string;
-  /** 何の係か。省けば空の文字列（本物は BaseNode が '' にする） */
-  readonly description: string;
   /** 親。親の constructor が入れる。根（いちばん上）では undefined */
   parentAgent?: BaseAgent;
   readonly subAgents: BaseAgent[];
 
   constructor(config: BaseAgentConfig) {
-    this.name = validateAgentName(config.name);
-    this.description = config.description ?? '';
+    // 第 31 回: 名前と説明は、BaseNode が持つ。エージェントの名前の決まりの方が厳しいので、先に確かめる
+    super({ ...config, name: validateAgentName(config.name) });
     this.parentAgent = config.parentAgent;
     this.subAgents = config.subAgents || [];
 
@@ -105,6 +107,11 @@ export abstract class BaseAgent {
       }
       throw error;
     }
+  }
+
+  /** 第 31 回: ノードとして動かされたとき。箱を渡して、ふだんの入口へ。入力は使わない（エージェントの入力は、会話だから） */
+  protected async *runImpl(ctx: NodeContext, _nodeInput: unknown): AsyncGenerator<Event, void, void> {
+    yield* this.runAsync(ctx.getInvocationContext());
   }
 
   /** 第 22 回: 動く前。プラグインが返せば、endInvocation を立てて、それを答えの出来事にする */

@@ -5,7 +5,9 @@
 //   ノードの中身（runImpl）から見ると … 会話・状態を読み、ほかのノードを動かす（runNode）ための入口
 //   動かした側から見ると … ノードが残したもの（output・route・interruptIds）を読む所
 //
-// 本物との違い: runNode に渡せるのはノードだけ（本物は関数・道具・エージェントも。第 31 回）。
+// 第 31 回: runNode に、関数とエージェントもそのまま渡せるようにした。エージェントに渡す箱を返す getInvocationContext（252〜254 行）も足した。
+//
+// 本物との違い: runNode に、道具（BaseTool）は渡せない。
 // 番号を振り、続きから動かすときに前の結果を使う係（scheduler）・返事の控え（resumeInputs）・枝を分ける所・認証・
 // 書いてよい状態の決まり（stateSchema）・出来事をじかに流す emit は、まだ無い。
 import type { InvocationContext } from '../agents/invocation_context.ts';
@@ -15,10 +17,10 @@ import type { EventActions } from '../events/event_actions.ts';
 import type { Session } from '../sessions/session.ts';
 import { State } from '../sessions/state.ts';
 import type { AsyncQueue } from '../utils/async_queue.ts';
-import type { BaseNode } from './base_node.ts';
-import type { RouteValue } from './graph.ts';
+import type { RouteValue, RunnableNode } from './graph.ts';
 import { executeChildNode } from './node_runner.ts';
 import type { RunNodeOptions } from './node_runner.ts';
+import { buildNode } from './utils/workflow_graph_utils.ts';
 
 export interface NodeContextOptions {
   invocationContext: InvocationContext;
@@ -77,8 +79,14 @@ export class NodeContext {
     return this.invocationContext.session;
   }
 
-  /** ノードを 1 つ動かす。出来事は同じ通り道に流れ、終わったら、そのノードの箱が返る */
-  runNode(node: BaseNode, input?: unknown, options?: RunNodeOptions): Promise<NodeContext> {
+  /** 第 31 回: エージェントに渡す、1 回の実行の箱。ノードが見ているものを、エージェントが見るものに直す所は、ここだけ */
+  getInvocationContext(): InvocationContext {
+    return this.invocationContext;
+  }
+
+  /** ノードを 1 つ動かす。関数とエージェントは、ノードに直してから（第 31 回）。出来事は同じ通り道に流れ、終わったら、そのノードの箱が返る */
+  runNode(nodeLike: RunnableNode, input?: unknown, options?: RunNodeOptions): Promise<NodeContext> {
+    const node = buildNode(nodeLike);
     return executeChildNode({ parent: this, node, input, options });
   }
 }

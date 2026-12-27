@@ -50,6 +50,9 @@
 // 第 28 回: 止まった実行の続きから動かす。まだ答えの無い呼び出しがセッションに残っていれば、モデルを呼ばずに待ち続ける（runOneStepAsync の頭と、
 // runAsyncImpl の hasPausedTrailingEvent。本物の 2483〜2495・1729 行）。前の実行でほかの係に移していたら、その係の続きを回す（getSubagentToResume。1626〜1690・3007〜3088 行）。
 // 本物との違い: 本物は、頼んだのに動かなかった道具（途中で落ちたとき）を、続きで動かし直す（2695〜2717 行）。mini-adk は作っていない。
+//
+// 第 31 回: ノードとして動かされたときの runImpl（1612〜1617 行 → workflow/run_llm_agent_as_node.ts）と、どこまで会話を読むかの includeContents
+// （705・1100〜1110・1157〜1158 行）を足した。
 import type { Content } from '../genai_types.ts';
 import { BaseAgent } from './base_agent.ts';
 import type { BaseAgentConfig } from './base_agent.ts';
@@ -80,12 +83,14 @@ import {
 } from './invocation_context.ts';
 import type { BaseAgentState } from './invocation_context.ts';
 import { AGENT_TRANSFER_LLM_REQUEST_PROCESSOR, getTransferTargets } from './processors/agent_transfer_llm_request_processor.ts';
-import { getContents } from './processors/content_processor_utils.ts';
+import { getContents, getCurrentTurnContents } from './processors/content_processor_utils.ts';
 import { processAgentInstruction } from './processors/instructions_llm_request_processor.ts';
 import type { ReadonlyContext } from './readonly_context.ts';
 import { StreamingMode, createRunConfig } from './run_config.ts';
 import type { RunConfig } from './run_config.ts';
 import { defineStateProperty } from '../sessions/internal_state.ts';
+import type { NodeContext } from '../workflow/node_context.ts';
+import { runLlmAgentAsNode } from '../workflow/run_llm_agent_as_node.ts';
 import { createSession } from '../sessions/session.ts';
 import type { Session } from '../sessions/session.ts';
 
@@ -138,6 +143,8 @@ export interface LlmAgentConfig extends BaseAgentConfig {
   instruction?: string | InstructionProvider;
   /** 第 11 回: 最後の答えの文章を、state のこの key に書く */
   outputKey?: string;
+  /** 第 31 回: 'default' なら会話を全部、'none' なら今の番の発言だけを、モデルに渡す。省けば 'default'（ノードとして動くときは 'none'） */
+  includeContents?: 'default' | 'none';
   tools?: BaseTool[];
   /** 第 13 回: モデルの前・後、道具の前・後に割り込む関数 */
   beforeModelCallback?: BeforeModelCallback;
@@ -194,6 +201,9 @@ export class LlmAgent extends BaseAgent {
   readonly model: BaseLlm;
   readonly instruction: string | InstructionProvider;
   readonly outputKey?: string;
+  includeContents: 'default' | 'none';
+  /** 第 31 回: includeContents を、使う人が自分で書いたか */
+  readonly includeContentsExplicit: boolean;
   readonly tools: BaseTool[];
   readonly beforeModelCallback?: BeforeModelCallback;
   readonly afterModelCallback?: AfterModelCallback;
@@ -207,6 +217,8 @@ export class LlmAgent extends BaseAgent {
     this.model = config.model;
     this.instruction = config.instruction ?? '';
     this.outputKey = config.outputKey;
+    this.includeContents = config.includeContents ?? 'default';
+    this.includeContentsExplicit = config.includeContents !== undefined;
     this.tools = config.tools ?? [];
     this.beforeModelCallback = config.beforeModelCallback;
     this.afterModelCallback = config.afterModelCallback;
@@ -287,6 +299,11 @@ export class LlmAgent extends BaseAgent {
       }
       yield event;
     }
+  }
+
+  /** 第 31 回: ノードとして動かされたとき。入力を発言にし、答えを出力にする */
+  protected override async *runImpl(ctx: NodeContext, nodeInput: unknown): AsyncGenerator<Event, void, void> {
+    yield* runLlmAgentAsNode(this, ctx, nodeInput);
   }
 
   /** ループ。一歩（モデルを 1 回呼ぶ）ずつ進み、最後の出来事が「最後の答え」なら止まる */
@@ -458,10 +475,12 @@ export class LlmAgent extends BaseAgent {
 
     // 一歩ごとに、依頼を新しく作る（本物も 2497〜2501 行で毎回作る）
     // contents は、セッションの出来事の列から組み直す（本物の CONTENT_REQUEST_PROCESSOR）
+    // 第 31 回: includeContents が 'none' なら、今の番の発言だけ（本物の content_request_processor.ts 171〜189 行）
+    const readContents = this.includeContents === 'default' ? getContents : getCurrentTurnContents;
     const llmRequest: LlmRequest = {
       // 第 14 回: 自分の名前を渡す。ほかのエージェントの発言は「For context:」の user の発言に直る
       // 第 15 回: 今の枝も渡す。ParallelAgent の兄弟の枝の出来事は入らない
-      contents: getContents(invocationContext.session.events, this.name, invocationContext.branch),
+      contents: readContents(invocationContext.session.events, this.name, invocationContext.branch),
       toolsDict: Object.create(null) as Record<string, BaseTool>,
       config: {},
     };

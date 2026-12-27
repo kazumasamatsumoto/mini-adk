@@ -13,6 +13,8 @@
 // 第 28 回: あとから届いた関数の返事を、もとの呼び出しのすぐ後ろに並べ直す。途中の状態（「承認待ち」）と、あとの返事が同じ id なら、あとの方だけを残す
 // （本物の rearrangeEventsForLatestFunctionResponse 715〜820 行・rearrangeEventsForAsyncFunctionResponsesInHistory 833〜901 行・mergeFunctionResponseEvents 663〜710 行）。
 //
+// 第 31 回: 今の番の発言だけを読む getCurrentTurnContents（348〜388 行）を足した。
+//
 // 本物との違い: 本物は、adk- で始まる関数呼び出しの id を外し、
 // 考えた過程（thought）の Part を見せないようにしてから並べる。mini-adk は、どちらもしない。
 import type { Content } from '../../genai_types.ts';
@@ -37,6 +39,26 @@ export function getContents(events: readonly Event[], agentName?: string, curren
   let resultEvents = rearrangeEventsForLatestFunctionResponse(filteredEvents);
   resultEvents = rearrangeEventsForAsyncFunctionResponsesInHistory(resultEvents);
   return resultEvents.flatMap((event) => (event.content ? [structuredClone(event.content)] : []));
+}
+
+/**
+ * 第 31 回: 今の番の発言だけ。後ろから見て、はじめの user（か、ほかの係）の発言を、番の始まりとする（本物の 348〜388 行）。
+ * その発言が関数の返事なら、もとの呼び出しまで、始まりを戻す（turnStart。431〜453 行）。
+ */
+export function getCurrentTurnContents(events: readonly Event[], agentName: string, currentBranch?: string): Content[] {
+  const anchor = events.findLastIndex(
+    (event) =>
+      !!event.content?.parts?.length &&
+      isEventBelongsToBranch(event, currentBranch) &&
+      (event.author === 'user' || (isEventFromAnotherAgent(agentName, event) && !!convertForeignEvent(event))),
+  );
+  if (anchor === -1) {
+    return [];
+  }
+  const answered = new Set(events.slice(anchor).flatMap((event) => getFunctionResponses(event).flatMap((response) => response.id ?? [])));
+  const callIndex = events.findIndex((event) => getFunctionCalls(event).some((call) => call.id && answered.has(call.id)));
+  const start = callIndex === -1 ? anchor : Math.min(anchor, callIndex);
+  return getContents(events.slice(start), agentName, currentBranch);
 }
 
 /**

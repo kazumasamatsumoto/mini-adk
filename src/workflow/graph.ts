@@ -9,7 +9,8 @@
 // それを Edge の列に直し（utils/graph_parser.ts）、ノードを集め、つなぎ方を確かめる（utils/graph_validation.ts）。
 // 動かすときは、ノードが 1 つ終わるたびに、getNextPendingNodes で「次はどこか」を引く。引く側（本物の workflow.ts 600 行）は、まだ無い。
 //
-// 本物との違い: 辺に書けるのは、ノードと 'START' だけ。本物は、関数・道具・エージェントも、そのまま書ける（第 31 回）。
+// 第 31 回: 辺の列に、関数とエージェントも、そのまま書けるようにした。
+// 本物との違い: 本物は、道具（BaseTool）も書ける。
 import type { BaseNode } from './base_node.ts';
 import { logger } from '../utils/logger.ts';
 import { parseEdgeItems } from './utils/graph_parser.ts';
@@ -24,8 +25,11 @@ export type RouteValue = boolean | number | string;
 /** どの札にも合わなかったときに使う行き先の、札の名前 */
 export const DEFAULT_ROUTE = '__DEFAULT__';
 
-/** ノードに直せるもの */
-export type NodeLike = BaseNode | 'START';
+/** ノードに直せるもの。エージェントは BaseNode を継いでいるので、BaseNode に入る。関数は第 31 回から */
+export type NodeLike = BaseNode | ((...args: never[]) => unknown) | 'START';
+
+/** 第 31 回: ctx.runNode に渡せるもの。入口の目印（'START'）だけは、動かせない */
+export type RunnableNode = Exclude<NodeLike, 'START'>;
 
 /** 札 → 行き先の表。行き先を配列にすると、その全部へ進む */
 export type RoutingMap = Record<string | number, NodeLike | readonly NodeLike[]>;

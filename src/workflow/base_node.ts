@@ -3,19 +3,23 @@
 // 第 30 回: 中身を回して、出したものを出来事に直す run（166〜182 行）・toEvent（228〜247 行）・toContent（298〜312 行）と、
 // 時間の決まり timeout（60 行）を足した。run を呼ぶのは、ノードを動かす係（node_runner.ts）。
 //
-// 本物との違い: 本物は、やり直し（retryConfig）・入力と出力の形（inputSchema・outputSchema）・
-// 続きから動かすときの設定（rerunOnResume）なども持ち、人への頼み（RequestInput）も出来事に直す。使う回で足す。
-// 本物では、BaseAgent も BaseNode を継ぐ（agents/base_agent.ts 99〜101 行）。mini-adk のエージェントは、まだノードではない（第 31 回）。
+// 第 31 回: 入力と出力の形（inputSchema・outputSchema）と、それを確かめる validateInput（189〜202 行）・validateOutput（209〜222 行）を足した。
+// BaseAgent も BaseNode を継ぐようにした（本物の agents/base_agent.ts 99〜101 行）。
+//
+// 本物との違い: 本物は、やり直し（retryConfig）・続きから動かすときの設定（rerunOnResume）なども持ち、
+// 人への頼み（RequestInput）も出来事に直す。使う回で足す。形に書けるのは、本物は Zod の v3・v4 と genai の Schema、mini-adk は Zod の v4 だけ。
+import type { z } from 'zod';
 import { createEvent, isEvent } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
 import type { Content } from '../genai_types.ts';
+import { NodeSchemaValidationError } from './errors.ts';
 import type { Edge } from './graph.ts';
 import type { NodeContext } from './node_context.ts';
 
 /** ノードに付ける目印。どのファイルから読み込んだものでも、同じ記号で見分けられる（本物の 30 行） */
 const BASE_NODE_SIGNATURE_SYMBOL = Symbol.for('google.adk.workflow.baseNode');
 
-/** BaseNode を作るときに渡すもの（本物の 37〜77 行のうち、3 つ） */
+/** BaseNode を作るときに渡すもの（本物の 37〜77 行のうち、5 つ） */
 export interface BaseNodeConfig {
   /** 名前。1 つのグラフの中で、重ならないこと */
   name: string;
@@ -23,6 +27,10 @@ export interface BaseNodeConfig {
   description?: string;
   /** 第 30 回: 終わるまでに使ってよい時間（秒）。省けば、決まりなし */
   timeout?: number;
+  /** 第 31 回: 入力の形。合わなければ、中身を動かさずに投げる */
+  inputSchema?: z.ZodType;
+  /** 第 31 回: 出力の形。合わなければ、流さずに投げる */
+  outputSchema?: z.ZodType;
 }
 
 export abstract class BaseNode<TInput = unknown, TOutput = unknown> {
@@ -30,6 +38,8 @@ export abstract class BaseNode<TInput = unknown, TOutput = unknown> {
   readonly name: string;
   readonly description: string;
   readonly timeout?: number;
+  readonly inputSchema?: z.ZodType;
+  readonly outputSchema?: z.ZodType;
 
   constructor(config: BaseNodeConfig) {
     if (!config.name || typeof config.name !== 'string' || config.name.trim().length === 0) {
@@ -38,6 +48,8 @@ export abstract class BaseNode<TInput = unknown, TOutput = unknown> {
     this.name = config.name.trim();
     this.description = config.description ?? '';
     this.timeout = config.timeout;
+    this.inputSchema = config.inputSchema;
+    this.outputSchema = config.outputSchema;
   }
 
   /** グラフを確かめるときに、このノードから出ていく辺を渡して呼ぶ。つなぎ方に決まりのあるノードが上書きして、投げる */
@@ -48,11 +60,33 @@ export abstract class BaseNode<TInput = unknown, TOutput = unknown> {
 
   /** 第 30 回: 中身を回し、出したものを 1 つずつ出来事に直す。動かす係（node_runner.ts）が呼ぶ */
   async *run(ctx: NodeContext, input: TInput): AsyncGenerator<Event, void, void> {
-    for await (const item of this.runImpl(ctx, input)) {
+    const validatedInput = this.validateInput(input);
+    for await (const item of this.runImpl(ctx, validatedInput)) {
       const event = this.toEvent(ctx, item);
       if (event) {
         yield event;
       }
+    }
+  }
+
+  /** 第 31 回: 入力の形を確かめる。Content は、確かめずに通す */
+  protected validateInput(input: TInput): TInput {
+    return this.validate('input', this.inputSchema, input) as TInput;
+  }
+
+  /** 第 31 回: 出力の形を確かめる */
+  protected validateOutput(output: unknown): unknown {
+    return this.validate('output', this.outputSchema, output);
+  }
+
+  private validate(direction: 'input' | 'output', schema: z.ZodType | undefined, value: unknown): unknown {
+    if (!schema || isContent(value)) {
+      return value;
+    }
+    try {
+      return schema.parse(value);
+    } catch (cause) {
+      throw new NodeSchemaValidationError({ nodeName: this.name, direction, cause });
     }
   }
 
@@ -62,14 +96,18 @@ export abstract class BaseNode<TInput = unknown, TOutput = unknown> {
       return null;
     }
     if (isEvent(data)) {
+      if (data.output !== undefined) {
+        data.output = this.validateOutput(data.output);
+      }
       return data;
     }
+    const output = this.validateOutput(data);
     return createEvent({
       author: this.name,
       invocationId: ctx.invocationId,
       branch: ctx.branch,
-      content: toContent(data),
-      output: data,
+      content: toContent(output),
+      output,
     });
   }
 }
@@ -95,13 +133,18 @@ class StartNode extends BaseNode {
 /** グラフの入口。辺の列には、文字の 'START' と書く */
 export const START: BaseNode = new StartNode({ name: '__START__' });
 
+/** 第 31 回: Content の形か（本物の 266〜273 行） */
+export function isContent(value: unknown): value is Content {
+  return typeof value === 'object' && value !== null && 'parts' in value && Array.isArray(value.parts);
+}
+
 /** 第 30 回: 値を、画面に見せるための Content に直す。本物は Part やその列も見分ける。mini-adk は、文字・Content・それ以外（JSON の文字にする） */
 export function toContent(val: unknown): Content | undefined {
   if (val === null || val === undefined) {
     return undefined;
   }
-  if (typeof val === 'object' && 'parts' in val && Array.isArray(val.parts)) {
-    return val as Content;
+  if (isContent(val)) {
+    return val;
   }
   const text = typeof val === 'string' ? val : (JSON.stringify(val) ?? String(val));
   return { role: 'model', parts: [{ text }] };

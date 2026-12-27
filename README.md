@@ -52,6 +52,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep28` | 第 28 回 続きから動かす | 待っていた関数の返事を渡すと、同じ実行の続きが動く `Runner.runAsync`（返事の id から実行の id を探す `resolveInvocationId`・続きの箱を作る `setupContextForResumedInvocation`・返事を、呼び出したエージェントに届ける `determineAgentForResumption` の Case 1）・`findEventByFunctionCallId` と `findMatchingFunctionCall`・`InvocationContext` の `populateInvocationAgentStates` と `getEvents`・`hasPausedTrailingEvent`・`isLastBranchEventPaused`・`BaseAgent.loadAgentState`・`SequentialAgent`・`LoopAgent`・`ParallelAgent`・`LlmAgent` が、控えた所から始める所・途中の状態を、あとの返事で置き換える `getContents` |
 | `ep29` | 第 29 回 ワークフローとは何か | 流れの中の 1 つの仕事 `BaseNode`（名前・説明・中身を書く場所 `runImpl`）と入口の `START`・次はどこかを表す `Edge`・ノードと辺の表 `Graph`（`getNextPendingNodes`・`validate`・`terminalNodeNames`）・使う人が書いた辺の列からグラフを作って確かめる `createGraphFromEdgeItems`・どの札にも合わないときの `DEFAULT_ROUTE`。**形だけで、ノードはまだ動かせない**（動かす係は第 30 回から） |
 | `ep30` | 第 30 回 ノードを動かす係 | ノードを 1 つ動かす `executeChildNode`（箱を作り、`BaseNode.run` を回し、出来事を箱に控えて流し、箱を返す）・ノード 1 回分の箱 `NodeContext`（`runNode`・`output`・`route`・`interruptIds`・`state`・`abortSignal`）・状態の控え `NodeState`・`createNodeState` と名前 `NodeStatus`・出来事の通り道 `AsyncQueue`（`pushAndWait`）・`BaseNode.run` と `timeout`・`NodeTimeoutError`・`NodeReportedError`・`InvocationAbortedError`・`Event` の `output`・`route`・`nodeInfo` と `isEvent`。**動かせるのは 1 つずつ。グラフを回す `Workflow` は、まだ無い** |
+| `ep31` | 第 31 回 関数とエージェントを、ノードにする | 関数をノードにする `FunctionNode`（値・約束・generator・`Content`・出来事を返せる。`ctx.state` に書いたものを、出来事に載せる）と、直す係の列 `NODE_BUILDERS`・入口 `node()`・エージェントもノード（`BaseAgent` が `BaseNode` を継ぐ。`runImpl`）・入力を user の発言にし、答えの文章を出力にする `runLlmAgentAsNode`・`LlmAgent` の `includeContents` と `getCurrentTurnContents`・入力と出力の形 `inputSchema`・`outputSchema` と `NodeSchemaValidationError`・辺の列と `ctx.runNode` に、関数とエージェントをそのまま書ける。**ノードを順に進める `Workflow` は、まだ無い** |
 
 第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
@@ -1415,6 +1416,70 @@ graph.getNextPendingNodes('check', 'over');             // ['approve']
 - 本物は、出来事の目印を、ふつうの項目として付けます（写しにも残る）。mini-adk は、数え上げに出ない形で付けました。
 - 本物の入口は、`executeChildNode` を出していません（使う人は `ctx.runNode` から入る）。
 
+### 第 31 回 関数とエージェントを、ノードにする（`ep31`）
+
+前のノードの答えは、次のノードのどこに入るか。
+
+| 次のノード | 入力が入る所 | 出力になるもの | 本物（`core/src/`） |
+|---|---|---|---|
+| 関数（`FunctionNode`） | 2 つ目の引数 `(ctx, input)` | 返した値（`yield` なら、最後の値） | `workflow/nodes/function_node.ts` |
+| `LlmAgent` | user の発言（動いている間だけ） | モデルの最後の文章 | `workflow/run_llm_agent_as_node.ts` |
+| ほかのエージェント（`SequentialAgent` など） | どこにも入らない | 無い（自分で `output` を付けた出来事を出さなければ） | `agents/base_agent.ts` の `runImpl` |
+
+```ts
+function total(_ctx: NodeContext, order: Order) {
+  return { item: order.item, total: order.price * order.count };
+}
+const writer = new LlmAgent({ name: 'writer', model, instruction: '…' });
+function sign(_ctx: NodeContext, text: string) {
+  return `${text} ― 椅子の店`;
+}
+createGraphFromEdgeItems([['START', total, writer, sign]]);  // 関数もエージェントも、そのまま書ける
+```
+
+出力が、次の入力になるまでの道（行は本物の `core/src/`）:
+
+1. **直す**: `workflow/utils/graph_parser.ts` 122 行 → `workflow/utils/workflow_graph_utils.ts` 97 行の `buildNode` → 128 行の `buildInnerNode`。関数なら 139・140 行 → `workflow/node_builders.ts` 19 行 → 27 行の `new FunctionNode`。エージェントは 135・136 行で、同じものを返す（もうノードなので）。
+2. **呼ぶ**: 動かす係の `workflow/node_runner.ts` 485 行の `node.run(child, input)` → `workflow/base_node.ts` 166 行 → 170 行で入力の形を確かめ、171 行で `runImpl` へ。
+3. **関数**: `workflow/nodes/function_node.ts` 94 行 → 107 行の `this.handler(ctx, input)`。返ったものを 119 行で `yield` し、`toEvent`（210 行）が 268〜275 行で、`output` に入れた出来事にする。
+4. **エージェント**: `agents/llm_agent.ts` 1612 行 → `workflow/run_llm_agent_as_node.ts` 50 行。101 行で入力を会話に置き、76 行で `runAsync` を回し、209 行で文章を `output` に書き、81 行で入力を会話から外す。
+5. **控える**: `workflow/node_runner.ts` 417 行で、出来事の `output` を箱に書く。最後に書いたものが残る。
+6. **渡す**: `workflow/workflow.ts` 587 行 → 593 行の `bufferDownstreamTriggers` → 616 行の `input: output` → 518・531 行で、次のノードの入力になる。
+
+関数が返すものと、できる出来事:
+
+| 返すもの | 出来事 | 次の入力 |
+|---|---|---|
+| ふつうの値・約束の値 | `output` と、見せるための `content` | その値 |
+| `createEvent` で作った出来事 | そのまま | その `output` |
+| `Content`（`{ role, parts }`） | `content` だけ | **`undefined`** |
+| `null`・`undefined` | 無い（`ctx.state` に書いていれば、それを運ぶ出来事だけ） | `undefined` |
+| generator | `yield` ごとに 1 つ | 最後の値 |
+
+- **エージェントは、これまでの会話を読みません。** ノードとして動くときは、`includeContents` を自分で書いていなければ `'none'` になり、今の番の発言（＝入力）だけをモデルに渡します。会話も読ませたいなら `includeContents: 'default'` と書きます。本物も同じで、`'none'` への書き換えは、そのエージェントに残ります。
+- **入力の発言は、Session にしまわれません。** 手元の `session.events` に置くだけで、通り道には流さないためです。終わると（投げても）外します。
+- 名前の無い関数は、`node(関数, { name })` で名前を付けます。渡さないと投げます。
+- `inputSchema`・`outputSchema`（Zod）を付けると、入る前と、出す前に確かめます。合わなければ `NodeSchemaValidationError`。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/workflow/nodes/function_node.ts` | 関数のノード | 同じ名前のファイル |
+| `src/workflow/node_builders.ts`・`node.ts` | 直す係の列・入口 | 同じ名前のファイル |
+| `src/workflow/run_llm_agent_as_node.ts` | `LlmAgent` をノードとして動かす | 同じ名前のファイル |
+| `src/workflow/utils/workflow_graph_utils.ts`・`graph_parser.ts` | 直す所・上書きした写し・直したものを覚える `nodeMap` | 同じ名前のファイル |
+| `src/workflow/base_node.ts`・`errors.ts` | 入力と出力の形 | `base_node.ts` 189〜222 行・`errors.ts` 198〜229 行 |
+| `src/agents/base_agent.ts`・`llm_agent.ts` | `BaseNode` を継ぐ・`runImpl`・`includeContents` | 395〜400 行・1612〜1617 行 |
+| `src/agents/processors/content_processor_utils.ts` | 今の番の発言だけを読む | 348〜453 行 |
+| `examples/ep31.ts` | 実行例（`npm run ep31 -- graph`・`chain`・`claude`・`returns`・`state`・`session`・`history`・`team`・`child`・`schema`） | — |
+| `test/ep31_function_and_agent_nodes.test.ts` | 上の動きのテスト 52 個 | `core/test/workflow/function_node_test.ts`・`node_builders_test.ts`・`agent_as_node_test.ts`・`agent_node_contents_test.ts`・`schema_validation_test.ts` の同じ場合に合わせた |
+
+本物との違い:
+
+- `Workflow` がまだ無いので、実行例では `runInOrder` が、一本道のグラフだけを順に進めます（枝分かれと合流は第 32 回）。
+- 道具（`BaseTool`）を直す `ToolNode`、並べて動かす `parallelWorker`、関数の前に利用者の許可を取る `authConfig` は、ありません。
+- `LlmAgent` の `mode: 'task'`（`finish_task` を呼ぶまで続ける）と、指示文に前のノードの出力を埋める印（`workflowInstructionScope`）は、ありません。
+- 本物は、`LlmAgent` の `outputSchema` をモデルにも渡して、その形で答えさせます。mini-adk は、答えを JSON として読み、形を確かめるだけです。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -1451,6 +1516,7 @@ $ npm run ep27 -- team on   # 第 27 回の実行例（途中で止める。sile
 $ npm run ep28 -- team      # 第 28 回の実行例（続きから動かす。reply・model・text・team off・session・fresh・two・twice・wrong も claude を呼ばない。claude yes・claude no は 3〜4 回起動する）
 $ npm run ep29 -- graph     # 第 29 回の実行例（ワークフローの形。delegate・next・paths・check・loop も claude を呼ばない。delegate claude は 2〜4 回起動する）
 $ npm run ep30 -- done      # 第 30 回の実行例（ノードを 1 つ動かす。wait・throw・report・recover・slow・value・order・child も、どれも claude を呼ばない）
+$ npm run ep31 -- chain     # 第 31 回の実行例（関数とエージェントをノードにする。graph・returns・state・session・history・team・child・schema も claude を呼ばない。claude は 1 回起動する）
 ```
 
 ## 作り
@@ -1468,7 +1534,7 @@ $ npm run ep30 -- done      # 第 30 回の実行例（ノードを 1 つ動か�
 - `src/utils/` … 小さな道具の関数（枝を比べる `isSegmentPrefix`。第 15 回から。細切れを束ねる `StreamingResponseAggregator`。第 17 回から。エージェントのファイルを読む `AgentFile` と、ファイルの読み書き。第 18 回から。記録を書く先 `logger`。第 23 回から。出来事の通り道 `AsyncQueue`。第 30 回から）。
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
 - `src/plugins/` … プラグインの形（`BasePlugin`。第 21 回から）と、登録したプラグインを順に呼ぶ `PluginManager`（第 22 回から）。ログを取る `LoggingPlugin`（第 23 回から）。失敗した道具をやり直させる `ReflectAndRetryToolPlugin`（第 24 回から）。全部のエージェントに同じ指示を足す `GlobalInstructionPlugin`（第 25 回から）。
-- `src/workflow/` … ワークフロー。ノードの土台 `BaseNode` と、辺の表 `Graph`（第 29 回から）。ノードを 1 つ動かす `executeChildNode` と、渡す箱 `NodeContext`（第 30 回から）。
+- `src/workflow/` … ワークフロー。ノードの土台 `BaseNode` と、辺の表 `Graph`（第 29 回から）。ノードを 1 つ動かす `executeChildNode` と、渡す箱 `NodeContext`（第 30 回から）。関数のノード `FunctionNode` と、エージェントをノードとして動かす `runLlmAgentAsNode`（第 31 回から）。
 - `src/apps/` … 実行の設定。答えを待つ間は止まり、返事で続きから動く `ResumabilityConfig`（第 27 回・第 28 回）。
 - `src/cli_entrypoint.ts` と `src/cli/` … 端末から動かす `run` コマンド（第 18 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。

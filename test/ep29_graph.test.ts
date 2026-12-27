@@ -74,10 +74,10 @@ describe('辺の列に書けるもの', () => {
     expect(isNodeLike(a)).toBe(true);
   });
 
-  test('まだ直せないもの（関数）は投げる', () => {
-    const fn = () => 'x';
-    expect(isNodeLike(fn)).toBe(false);
-    expect(() => buildNode(fn as never)).toThrow('unsupported node-like value of type function');
+  // 第 31 回: 関数は、ノードに直せるようになった（ep31 のテスト）。直せないものの例を、数に替えた
+  test('直せないもの（数）は投げる', () => {
+    expect(isNodeLike(1)).toBe(false);
+    expect(() => buildNode(1 as never)).toThrow('unsupported node-like value of type number');
   });
 });
 
