@@ -197,3 +197,10 @@ export type { LoopAgentState } from './agents/loop_agent.ts';
 
 // 第 28 回: 続きから動かす。入口は同じ Runner.runAsync（newMessage に、待っていた関数の返事を入れる）。返事と、もとの呼び出しを合わせる関数
 export { findEventByFunctionCallId, findMatchingFunctionCall } from './agents/functions.ts';
+
+// 第 29 回: ワークフローの形。ノード（BaseNode・START）と、辺（Edge）と、その表（Graph）。まだ動かせない（動かす係は、第 30 回から）
+// createGraphFromEdgeItems は、本物では Workflow の constructor だけが呼ぶ（入口からは出していない）。Workflow がまだ無いので、ここから出す
+export { BaseNode, START } from './workflow/base_node.ts';
+export type { BaseNodeConfig } from './workflow/base_node.ts';
+export { DEFAULT_ROUTE, Edge, Graph, createGraphFromEdgeItems } from './workflow/graph.ts';
+export type { ChainElement, EdgeItem, NodeLike, RouteValue, RoutingMap } from './workflow/graph.ts';

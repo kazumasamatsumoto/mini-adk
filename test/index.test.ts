@@ -3,7 +3,7 @@ import * as miniAdk from '../src/index.ts';
 
 // 入口（src/index.ts）から出しているものを確かめる。回が進むごとに、ここに名前が増える。
 // 型（Content・Part・LlmRequest・LlmResponse・RunCommand など）は実行時には残らないので、ここには出てこない。
-test('入口から出しているクラスと関数（第 28 回の時点）', () => {
+test('入口から出しているクラスと関数（第 29 回の時点）', () => {
   expect(Object.keys(miniAdk).sort()).toEqual([
     'AF_FUNCTION_CALL_ID_PREFIX',
     'AGENT_TRANSFER_LLM_REQUEST_PROCESSOR',
@@ -11,6 +11,7 @@ test('入口から出しているクラスと関数（第 28 回の時点）', (
     'AgentTransferLlmRequestProcessor',
     'BaseAgent',
     'BaseLlm',
+    'BaseNode',
     'BasePlugin',
     'BaseSessionService',
     'BaseTool',
@@ -18,11 +19,14 @@ test('入口から出しているクラスと関数（第 28 回の時点）', (
     'ClaudeCliError',
     'ClaudeCliLlm',
     'Context',
+    'DEFAULT_ROUTE',
     'EXIT_LOOP',
+    'Edge',
     'ExitLoopTool',
     'FunctionTool',
     'GLOBAL_SCOPE_KEY',
     'GlobalInstructionPlugin',
+    'Graph',
     'INTERNAL_STATE_PREFIX',
     'InMemoryRunner',
     'InMemorySessionService',
@@ -40,6 +44,7 @@ test('入口から出しているクラスと関数（第 28 回の時点）', (
     'ReadonlyContext',
     'ReflectAndRetryToolPlugin',
     'Runner',
+    'START',
     'ScopedFailureTracker',
     'ScriptedLlm',
     'SequentialAgent',
@@ -61,6 +66,7 @@ test('入口から出しているクラスと関数（第 28 回の時点）', (
     'createBaseAgentState',
     'createEvent',
     'createEventActions',
+    'createGraphFromEdgeItems',
     'createLoopAgentState',
     'createNewEventId',
     'createResumabilityConfig',

@@ -50,6 +50,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep26` | 第 26 回 長く走るツール | 答えがすぐには出ない仕事を頼む `LongRunningFunctionTool`（説明の後ろに「途中の状態が返ったら、もう一度呼ばないで」の文を足す）・`BaseTool.isLongRunning`・呼び出しの id を集める `getLongRunningFunctionCalls`・関数呼び出しの `Event` に付く `longRunningToolIds`・長く走る道具が何も返さなければ、結果の出来事を作らない `handleFunctionCallsAsync` |
 | `ep27` | 第 27 回 途中で止める | 答えを待つ間は止まるための設定 `ResumabilityConfig`（`Runner`・`InMemoryRunner` の `resumabilityConfig`）と `createResumabilityConfig`・答えの出ていない呼び出しを一歩の間覚える `PauseTracker`・`InvocationContext` の `isResumable`・`getUnresolvedLongRunningCallIds`・`shouldPauseInvocation`・`setAgentState`・係の進み具合を出来事に残す `EventActions.agentState`・`endOfAgent` と `createAgentStateEvent`・`LlmAgent`・`SequentialAgent`・`LoopAgent`・`ParallelAgent` が止まる所。**止まる所と残すものだけ。続きから動かす所は第 28 回** |
 | `ep28` | 第 28 回 続きから動かす | 待っていた関数の返事を渡すと、同じ実行の続きが動く `Runner.runAsync`（返事の id から実行の id を探す `resolveInvocationId`・続きの箱を作る `setupContextForResumedInvocation`・返事を、呼び出したエージェントに届ける `determineAgentForResumption` の Case 1）・`findEventByFunctionCallId` と `findMatchingFunctionCall`・`InvocationContext` の `populateInvocationAgentStates` と `getEvents`・`hasPausedTrailingEvent`・`isLastBranchEventPaused`・`BaseAgent.loadAgentState`・`SequentialAgent`・`LoopAgent`・`ParallelAgent`・`LlmAgent` が、控えた所から始める所・途中の状態を、あとの返事で置き換える `getContents` |
+| `ep29` | 第 29 回 ワークフローとは何か | 流れの中の 1 つの仕事 `BaseNode`（名前・説明・中身を書く場所 `runImpl`）と入口の `START`・次はどこかを表す `Edge`・ノードと辺の表 `Graph`（`getNextPendingNodes`・`validate`・`terminalNodeNames`）・使う人が書いた辺の列からグラフを作って確かめる `createGraphFromEdgeItems`・どの札にも合わないときの `DEFAULT_ROUTE`。**形だけで、ノードはまだ動かせない**（動かす係は第 30 回から） |
 
 第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
@@ -1301,6 +1302,62 @@ runner.runAsync({
 - 第 10 回の「`newMessage` が無ければ投げる」のエラーの文は、本物と同じ「newMessage か invocationId のどちらかが要る」に変わりました。
 - `tsconfig.json` の `target` を ES2023 にしました（`findLast`・`findLastIndex`・`toReversed` を使うため）。
 
+### 第 29 回 ワークフローとは何か（`ep29`）
+
+次に動く係を、誰が決めるか。サブエージェントと `transfer_to_agent` では、モデルが名前を書きます。
+ワークフローでは、自分が書いた表が決めます。ノード（1 つの仕事）は「札」（route）を出すだけで、札から行き先を引くのは表です。
+
+```ts
+const edges: EdgeItem[] = [
+  ['START', intake, check],                             // 左から順に、いつも次へ
+  [check, { under: order, [DEFAULT_ROUTE]: approve }],  // check の札で分かれる。どれにも合わなければ approve
+  [approve, { yes: order, no: notify }],
+];
+const graph = createGraphFromEdgeItems(edges);
+graph.getNextPendingNodes('check', 'over');             // ['approve']
+```
+
+表ができて、引かれるまでの道（行は本物の `core/src/workflow/`）:
+
+1. **作る**: `workflow.ts` 182 行（`Workflow` の `constructor`）→ `graph.ts` 264 行の `createGraphFromEdgeItems`。
+2. **ほどく**: 265 行 → `utils/graph_parser.ts` 215 行の `parseEdgeItems` → 223 行の `processChain`（198 行）。隣どうしの 2 つずつに分け、次が札の表なら 207 行、ノードなら 209 行。どちらも `new Edge` を足す。
+3. **集める**: 265 行の `new Graph`（125 行）。辺の両端から、ノードを 1 回ずつ集める。
+4. **確かめる**: 266 行 → 250 行の `validate` → `utils/graph_validation.ts` 237 行の `validateGraph`。おかしければ投げる。終わりのノードの名前を返す。
+5. **引く**: ノードが 1 つ終わると、`workflow.ts` 584 行 → 593 行の `bufferDownstreamTriggers` → 600 行 → `graph.ts` 153 行の `getNextPendingNodes`。返ってきた名前のノードを、次に動かす。
+
+動かす前に確かめること（`validateGraph`。順番も本物と同じ）:
+
+| 確かめること | おかしいと |
+|---|---|
+| 名前が重なっていない | 名前で行き先を引けない |
+| 入口（`START`）がある・入口から出る辺に札が無い | 始められない |
+| どのノードにも、入口から着ける | つなぎ忘れ |
+| 同じ辺が 2 つ無い | 同じノードを 2 回動かす |
+| `DEFAULT_ROUTE` が、1 つのノードに 1 つまで | 行き先が決まらない |
+| 札の無い辺だけの輪が無い | 出口が無く、終わらない |
+| ノード自身の決まり（`validateOutgoingEdges`） | そのノードが断る |
+
+- **札がどの辺にも合わないと、エラーにならず、そこで止まります**（空の配列。記録は `debug` だけ）。困るなら `DEFAULT_ROUTE` を書きます。
+- 札の付いた辺の輪は書けます。ただし、回る回数の上限はありません（本物も同じ。`samples/workflows/routes/loop_escalation/agent.ts` 25〜27 行）。
+- この回の実行例とテストは、グラフを作って表を引くだけです。ノードの中身は、1 つも動かしていません。
+
+| ファイル | 中身 | 本物であたる所（adk-js/） |
+|---|---|---|
+| `src/workflow/base_node.ts` | ノードの土台・入口の `START` | `core/src/workflow/base_node.ts` 30〜158・256〜289 行 |
+| `src/workflow/graph.ts` | 辺・表・次を引く所 | `core/src/workflow/graph.ts` |
+| `src/workflow/utils/graph_parser.ts` | 書いた列を、辺にほどく | `core/src/workflow/utils/graph_parser.ts` |
+| `src/workflow/utils/graph_validation.ts` | つなぎ方を確かめる | `core/src/workflow/utils/graph_validation.ts` |
+| `src/workflow/utils/workflow_graph_utils.ts` | 列に書かれたものを、ノードに直す | `core/src/workflow/utils/workflow_graph_utils.ts` 68〜147 行 |
+| `examples/ep29.ts` | 実行例（`npm run ep29 -- delegate`・`delegate claude`・`graph`・`next`・`paths`・`check`・`loop`） | — |
+| `test/ep29_graph.test.ts` | 上の動きのテスト 37 個 | `core/test/workflow/graph_test.ts`・`graph_parser_test.ts`・`graph_validation_test.ts`・`base_node_test.ts`・`workflow_graph_utils_test.ts` の同じ場合に合わせた |
+
+本物との違い:
+
+- `Workflow`（グラフを持って、ノードを順に動かす係）は、まだありません。本物では `createGraphFromEdgeItems` を呼ぶのは `Workflow` の `constructor` だけで、入口（`index.ts`）からは出していません。
+- 本物の `BaseNode` は、やり直し・時間切れ・入力と出力の形なども持ち、中身を回して出来事に直す `run`（166〜182 行）もあります。
+- 本物は、関数・道具・エージェントも、そのまま辺の列に書けます（`BaseAgent` は `BaseNode` を継いでいます。`agents/base_agent.ts` 99〜101 行）。mini-adk は、ノードと `'START'` だけです。
+- 本物の `Workflow` には、表の代わりに関数で流れを書く形（`dynamicEntry`。`workflow.ts` 54〜57 行）もあります。作っていません。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -1335,6 +1392,7 @@ $ npm run ep25 -- global    # 第 25 回の実行例（GlobalInstructionPlugin�
 $ npm run ep26 -- long      # 第 26 回の実行例（長く走る道具。declare・plain・silent・mixed・screen も claude を呼ばない。claude は 3〜4 回起動する）
 $ npm run ep27 -- team on   # 第 27 回の実行例（途中で止める。silent・pending・team・session・finish・after も claude を呼ばない。claude は 1〜2 回起動する）
 $ npm run ep28 -- team      # 第 28 回の実行例（続きから動かす。reply・model・text・team off・session・fresh・two・twice・wrong も claude を呼ばない。claude yes・claude no は 3〜4 回起動する）
+$ npm run ep29 -- graph     # 第 29 回の実行例（ワークフローの形。delegate・next・paths・check・loop も claude を呼ばない。delegate claude は 2〜4 回起動する）
 ```
 
 ## 作り
@@ -1352,6 +1410,7 @@ $ npm run ep28 -- team      # 第 28 回の実行例（続きから動かす。r
 - `src/utils/` … 小さな道具の関数（枝を比べる `isSegmentPrefix`。第 15 回から。細切れを束ねる `StreamingResponseAggregator`。第 17 回から。エージェントのファイルを読む `AgentFile` と、ファイルの読み書き。第 18 回から。記録を書く先 `logger`。第 23 回から）。
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
 - `src/plugins/` … プラグインの形（`BasePlugin`。第 21 回から）と、登録したプラグインを順に呼ぶ `PluginManager`（第 22 回から）。ログを取る `LoggingPlugin`（第 23 回から）。失敗した道具をやり直させる `ReflectAndRetryToolPlugin`（第 24 回から）。全部のエージェントに同じ指示を足す `GlobalInstructionPlugin`（第 25 回から）。
+- `src/workflow/` … ワークフロー。ノードの土台 `BaseNode` と、辺の表 `Graph`（第 29 回から）。
 - `src/apps/` … 実行の設定。答えを待つ間は止まり、返事で続きから動く `ResumabilityConfig`（第 27 回・第 28 回）。
 - `src/cli_entrypoint.ts` と `src/cli/` … 端末から動かす `run` コマンド（第 18 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
