@@ -28,7 +28,7 @@ export class ParallelWorker extends BaseNode {
 
   constructor(inner: RunnableNode, config: ParallelWorkerConfig = {}) {
     const built = buildNode(inner);
-    super({ name: built.name });
+    super({ name: built.name, rerunOnResume: true });
     if (config.maxParallelWorkers !== undefined && config.maxParallelWorkers < 1) {
       throw new Error('maxParallelWorkers must be greater than or equal to 1.');
     }

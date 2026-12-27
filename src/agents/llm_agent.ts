@@ -213,7 +213,8 @@ export class LlmAgent extends BaseAgent {
   readonly disallowTransferToPeers: boolean;
 
   constructor(config: LlmAgentConfig) {
-    super(config);
+    // 第 33 回: ノードの中で待ったなら、返事が来たとき、もう 1 回動く（本物の 1147 行）
+    super({ ...config, rerunOnResume: config.rerunOnResume ?? true });
     this.model = config.model;
     this.instruction = config.instruction ?? '';
     this.outputKey = config.outputKey;

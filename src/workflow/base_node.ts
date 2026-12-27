@@ -8,8 +8,9 @@
 //
 // 第 32 回: 合流のノードかを答える requiresAllPredecessors（135〜137 行）を足した。
 //
-// 本物との違い: 本物は、やり直し（retryConfig）・続きから動かすときの設定（rerunOnResume）なども持ち、
-// 人への頼み（RequestInput）も出来事に直す。使う回で足す。形に書けるのは、本物は Zod の v3・v4 と genai の Schema、mini-adk は Zod の v4 だけ。
+// 第 33 回: 人への頼み（RequestInput）を出来事に直す所（172〜176 行）と、返事が来たときの動き方 rerunOnResume（48・118 行）を足した。
+//
+// 本物との違い: 本物は、やり直し（retryConfig）なども持つ。使う回で足す。形に書けるのは、本物は Zod の v3・v4 と genai の Schema、mini-adk は Zod の v4 だけ。
 import type { z } from 'zod';
 import { createEvent, isEvent } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
@@ -17,11 +18,13 @@ import type { Content } from '../genai_types.ts';
 import { NodeSchemaValidationError } from './errors.ts';
 import type { Edge } from './graph.ts';
 import type { NodeContext } from './node_context.ts';
+import { isRequestInput } from './request_input.ts';
+import { createRequestInputEvent } from './utils/hitl_utils.ts';
 
 /** ノードに付ける目印。どのファイルから読み込んだものでも、同じ記号で見分けられる（本物の 30 行） */
 const BASE_NODE_SIGNATURE_SYMBOL = Symbol.for('google.adk.workflow.baseNode');
 
-/** BaseNode を作るときに渡すもの（本物の 37〜77 行のうち、5 つ） */
+/** BaseNode を作るときに渡すもの（本物の 37〜77 行のうち、6 つ） */
 export interface BaseNodeConfig {
   /** 名前。1 つのグラフの中で、重ならないこと */
   name: string;
@@ -33,6 +36,8 @@ export interface BaseNodeConfig {
   inputSchema?: z.ZodType;
   /** 第 31 回: 出力の形。合わなければ、流さずに投げる */
   outputSchema?: z.ZodType;
+  /** 第 33 回: 人の返事が来たとき、中身をもう 1 回動かすか。省けば false で、返事がそのまま、このノードの出力になる */
+  rerunOnResume?: boolean;
 }
 
 export abstract class BaseNode<TInput = unknown, TOutput = unknown> {
@@ -42,6 +47,7 @@ export abstract class BaseNode<TInput = unknown, TOutput = unknown> {
   readonly timeout?: number;
   readonly inputSchema?: z.ZodType;
   readonly outputSchema?: z.ZodType;
+  readonly rerunOnResume: boolean;
 
   constructor(config: BaseNodeConfig) {
     if (!config.name || typeof config.name !== 'string' || config.name.trim().length === 0) {
@@ -52,6 +58,7 @@ export abstract class BaseNode<TInput = unknown, TOutput = unknown> {
     this.timeout = config.timeout;
     this.inputSchema = config.inputSchema;
     this.outputSchema = config.outputSchema;
+    this.rerunOnResume = config.rerunOnResume ?? false;
   }
 
   /** 第 32 回: 前のノードが全部終わるまで、動かさないでほしいか。JoinNode だけが true にする。読むのは Workflow */
@@ -69,6 +76,11 @@ export abstract class BaseNode<TInput = unknown, TOutput = unknown> {
   async *run(ctx: NodeContext, input: TInput): AsyncGenerator<Event, void, void> {
     const validatedInput = this.validateInput(input);
     for await (const item of this.runImpl(ctx, validatedInput)) {
+      if (isRequestInput(item)) {
+        // 第 33 回: 人への頼みは、「待っている」印の付いた出来事にする
+        yield createRequestInputEvent(item);
+        continue;
+      }
       const event = this.toEvent(ctx, item);
       if (event) {
         yield event;

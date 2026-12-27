@@ -8,6 +8,8 @@
 // 第 32 回: 枝（useSubBranch・overrideBranch）と、Workflow が渡す止める合図（abortSignal）を足した（本物の 157〜187 行）。
 // どちらも、子に渡す 1 回の実行の箱（InvocationContext）を写して入れる。どちらも替わらなければ、親のものをそのまま渡す。
 //
+// 第 33 回: 人の返事（resumeInputs）を、子に渡す（本物の 194 行）。
+//
 // 本物との違い: やり直し（retryConfig。第 34 回）・ノードの前後のプラグイン・子の出力を親の出力にする useAsOutput・
 // 会話の範囲（isolationScope）・実行の記録（telemetry）・続きから動かすときのための入力の控え（第 34 回）は、まだ無い。
 import { InvocationContext } from '../agents/invocation_context.ts';
@@ -44,6 +46,8 @@ export interface ExecuteChildNodeParams {
   abortSignal?: AbortSignal;
   /** 呼ぶ側が持っている、状態の控え */
   nodeState?: NodeState;
+  /** 第 33 回: 人の返事。省けば、頼んだ側のものを、そのまま渡す */
+  resumeInputs?: Record<string, unknown>;
 }
 
 export async function executeChildNode(params: ExecuteChildNodeParams): Promise<NodeContext> {
@@ -69,6 +73,7 @@ export async function executeChildNode(params: ExecuteChildNodeParams): Promise<
     channel: parent.channel,
     nodePath,
     runId,
+    resumeInputs: params.resumeInputs ?? parent.resumeInputs,
   });
   const nodeState = params.nodeState ?? createNodeState({ status: NodeStatus.RUNNING, input, runId });
   child.attemptCount = nodeState.attemptCount;

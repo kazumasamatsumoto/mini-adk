@@ -8,12 +8,15 @@
 //   　　　 ・次が合流（requiresAllPredecessors）なら、前の全員が終わるまで、積まない（bufferBarrierTrigger）
 //   終える … 終わりのノードの出力を、自分の出力にする（finalize）
 //
+// 第 33 回: 人の返事で、続きを動かす。始める前に、Session の出来事から返事を読み（applyResumeInputs。306〜317 行）、
+// 聞いたノードの番が来たら、動かさずに、返事をそのノードの出力にする（startNodeTask の中。475〜503 行）。
+//
 // 本物との違い:
-//   - Session の出来事から、前の実行の続きに戻す所（reconstructNodeRuns など）は無い（第 34 回）。待ちに入ったノードがあれば、その id を返して止まるだけ
+//   - もう終わったノードも、続きのたびに START から、もう 1 回動く。本物は、前の出力を使って飛ばす（458〜473 行）。第 34 回で足す
+//   - 1 つの実行の範囲は、実行の id で決める。本物は、番ごとに id を新しくし、「待ちで終わった番」をつなげて決める（eventsForCurrentRun）
 //   - グラフの代わりに関数で書く dynamicEntry と、出力が出るまで待つ waitForOutput は無い
 //   - 失敗を出来事にして流す所（reportNodeError）は無い。投げるだけ
 //   - 番号を振る係（scheduler）・会話の範囲（isolationScope）・実行の記録（telemetry）は無い
-//   - Runner に、根としてじかに渡すことは、まだできない（本物では run_node_as_invocation.ts）
 import type { Event } from '../events/event.ts';
 import { defineStateProperty } from '../sessions/internal_state.ts';
 import { BaseNode } from './base_node.ts';
@@ -21,12 +24,14 @@ import type { BaseNodeConfig } from './base_node.ts';
 import { commonPrefixOf } from './branch_path.ts';
 import { createGraphFromEdgeItems } from './graph.ts';
 import type { EdgeItem, Graph, RouteValue } from './graph.ts';
-import type { NodeContext } from './node_context.ts';
+import type { NodeContext, NodeResult } from './node_context.ts';
 import { executeChildNode } from './node_runner.ts';
 import { createNodeState } from './node_state.ts';
 import type { NodeState } from './node_state.ts';
 import { NodeStatus } from './node_status.ts';
 import type { Trigger } from './trigger.ts';
+import { answeredInterruptsByNode, resolvedInterruptResponses } from './utils/rehydration_utils.ts';
+import type { AnsweredInterrupt } from './utils/rehydration_utils.ts';
 
 const WORKFLOW_SIGNATURE_SYMBOL = Symbol.for('google.adk.workflow.workflow');
 
@@ -51,13 +56,15 @@ class LoopState {
   /** ノードの名前 → 動いている最中の約束 */
   readonly pending = new Map<string, Promise<CompletedTask>>();
   readonly interruptIds = new Set<string>();
+  /** 第 33 回: ノードの名前 → 返事の来た頼みの列。番が来るたびに、前から 1 つ使う */
+  answered = new Map<string, AnsweredInterrupt[]>();
   /** 1 つが失敗したとき、ほかを止める合図 */
   abortSignal?: AbortSignal;
 }
 
 interface CompletedTask {
   name: string;
-  childCtx?: NodeContext;
+  childCtx?: NodeContext | NodeResult;
   /** 失敗なら、投げられたもの。undefined を投げられても分かるよう、箱に入れる */
   failure?: { error: unknown };
 }
@@ -68,7 +75,7 @@ export class Workflow extends BaseNode {
   readonly maxConcurrency?: number;
 
   constructor(config: WorkflowConfig) {
-    super(config);
+    super({ ...config, rerunOnResume: config.rerunOnResume ?? true });
     if (!config.edges?.length) {
       throw new Error(`Workflow "${this.name}" requires "edges".`);
     }
@@ -87,6 +94,7 @@ export class Workflow extends BaseNode {
     try {
       const loop = new LoopState();
       loop.abortSignal = abort.controller.signal;
+      this.applyResumeInputs(loop, ctx);
       this.seedStartTriggers(loop, nodeInput);
       await this.runLoop(loop, ctx, abort.controller);
       this.finalize(loop, ctx);
@@ -96,6 +104,16 @@ export class Workflow extends BaseNode {
   }
 
   // --- 始める ---
+
+  /** 第 33 回: この実行に届いた返事を読み、箱に入れる。どのノードの頼みへの返事かも、控える */
+  private applyResumeInputs(loop: LoopState, ctx: NodeContext): void {
+    const runEvents = ctx.invocationContext.getEvents({ currentInvocation: true });
+    const resolved = resolvedInterruptResponses(runEvents);
+    for (const [interruptId, response] of resolved) {
+      defineStateProperty(ctx.resumeInputs, interruptId, response);
+    }
+    loop.answered = answeredInterruptsByNode(runEvents, ctx.nodePath, resolved);
+  }
 
   private seedStartTriggers(loop: LoopState, nodeInput: unknown): void {
     const startEdges = this.graph.edges.filter((edge) => edge.fromNode.name === '__START__');
@@ -165,13 +183,29 @@ export class Workflow extends BaseNode {
       runId,
     });
     loop.nodes.set(nodeName, nodeState);
+    const node = this.getStaticNode(nodeName);
+
+    // 第 33 回: 聞いたノードに、返事が来ている。中身は動かさず、返事を出力にして、終わったことにする
+    const answered = loop.answered.get(nodeName)?.shift();
+    if (answered && !node.rerunOnResume) {
+      const values = answered.interruptIds.map((id) => ctx.resumeInputs[id]);
+      const childCtx: NodeResult = {
+        output: values.length === 1 ? values[0] : values,
+        branch: answered.branch ?? ctx.branch,
+        interruptIds: [],
+      };
+      loop.pending.set(nodeName, Promise.resolve({ name: nodeName, childCtx }));
+      return;
+    }
 
     const task: Promise<CompletedTask> = executeChildNode({
       parent: ctx,
-      node: this.getStaticNode(nodeName),
+      node,
       input: trigger.input,
       abortSignal: loop.abortSignal,
       nodeState,
+      // 2 回目からは、返事を渡さない。同じ返事を、もう 1 回使わないように（本物の 523〜527 行）
+      resumeInputs: runCounter > 1 ? {} : undefined,
       options: { runId, useSubBranch: trigger.useSubBranch, overrideBranch: trigger.branch },
     }).then(
       (childCtx) => ({ name: nodeName, childCtx }),
@@ -182,7 +216,7 @@ export class Workflow extends BaseNode {
 
   // --- 終わった 1 つを、次につなぐ ---
 
-  private handleCompletion(loop: LoopState, nodeName: string, childCtx: NodeContext): void {
+  private handleCompletion(loop: LoopState, nodeName: string, childCtx: NodeContext | NodeResult): void {
     const nodeState = loop.nodes.get(nodeName)!;
     if (childCtx.interruptIds.length > 0) {
       nodeState.status = NodeStatus.WAITING;

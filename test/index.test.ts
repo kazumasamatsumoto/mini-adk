@@ -3,7 +3,7 @@ import * as miniAdk from '../src/index.ts';
 
 // 入口（src/index.ts）から出しているものを確かめる。回が進むごとに、ここに名前が増える。
 // 型（Content・Part・LlmRequest・LlmResponse・RunCommand など）は実行時には残らないので、ここには出てこない。
-test('入口から出しているクラスと関数（第 32 回の時点）', () => {
+test('入口から出しているクラスと関数（第 33 回の時点）', () => {
   expect(Object.keys(miniAdk).sort()).toEqual([
     'AF_FUNCTION_CALL_ID_PREFIX',
     'AGENT_TRANSFER_LLM_REQUEST_PROCESSOR',
@@ -51,8 +51,10 @@ test('入口から出しているクラスと関数（第 32 回の時点）', (
     'PauseTracker',
     'PluginManager',
     'REFLECT_AND_RETRY_RESPONSE_TYPE',
+    'REQUEST_INPUT_FUNCTION_CALL_NAME',
     'ReadonlyContext',
     'ReflectAndRetryToolPlugin',
+    'RequestInput',
     'Runner',
     'START',
     'ScopedFailureTracker',
@@ -81,6 +83,7 @@ test('入口から出しているクラスと関数（第 32 回の時点）', (
     'createLoopAgentState',
     'createNewEventId',
     'createNodeState',
+    'createRequestInputResponse',
     'createResumabilityConfig',
     'createRunConfig',
     'createSequentialAgentState',
@@ -96,8 +99,10 @@ test('入口から出しているクラスと関数（第 32 回の時点）', (
     'getFunctionResponses',
     'getLogger',
     'getLongRunningFunctionCalls',
+    'getRequestInputInterruptIds',
     'getTransferTargets',
     'handleFunctionCallsAsync',
+    'hasRequestInputFunctionCall',
     'hasTransferTargets',
     'injectSessionState',
     'isAgentTool',
@@ -111,6 +116,7 @@ test('入口から出しているクラスと関数（第 32 回の時点）', (
     'isLlmAgent',
     'isLoopAgent',
     'isParallelAgent',
+    'isRequestInput',
     'isRoutableLlmAgent',
     'isSegmentPrefix',
     'isSequentialAgent',

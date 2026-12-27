@@ -233,3 +233,11 @@ export type { WorkflowConfig } from './workflow/workflow.ts';
 export { JoinNode } from './workflow/nodes/join_node.ts';
 export { ParallelWorker } from './workflow/nodes/parallel_worker.ts';
 export type { ParallelWorkerConfig } from './workflow/nodes/parallel_worker.ts';
+
+// 第 33 回: 人の確認を挟む。頼み RequestInput（ノードが出すと、そこで止まる）と、返事を作る createRequestInputResponse。Runner に、ワークフローをじかに渡せるようになった
+// 本物の入口は、createRequestInputResponse・getRequestInputInterruptIds・hasRequestInputFunctionCall を出していない（返事は、functionResponse を自分で書く）。実行例のために、ここから出す
+export { RequestInput, isRequestInput } from './workflow/request_input.ts';
+export type { RequestInputParams } from './workflow/request_input.ts';
+export { REQUEST_INPUT_FUNCTION_CALL_NAME, createRequestInputResponse, getRequestInputInterruptIds, hasRequestInputFunctionCall } from './workflow/utils/hitl_utils.ts';
+export type { NodeResult } from './workflow/node_context.ts';
+export type { RunnableRoot } from './workflow/run_node_as_invocation.ts';

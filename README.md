@@ -54,6 +54,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep30` | 第 30 回 ノードを動かす係 | ノードを 1 つ動かす `executeChildNode`（箱を作り、`BaseNode.run` を回し、出来事を箱に控えて流し、箱を返す）・ノード 1 回分の箱 `NodeContext`（`runNode`・`output`・`route`・`interruptIds`・`state`・`abortSignal`）・状態の控え `NodeState`・`createNodeState` と名前 `NodeStatus`・出来事の通り道 `AsyncQueue`（`pushAndWait`）・`BaseNode.run` と `timeout`・`NodeTimeoutError`・`NodeReportedError`・`InvocationAbortedError`・`Event` の `output`・`route`・`nodeInfo` と `isEvent`。**動かせるのは 1 つずつ。グラフを回す `Workflow` は、まだ無い** |
 | `ep31` | 第 31 回 関数とエージェントを、ノードにする | 関数をノードにする `FunctionNode`（値・約束・generator・`Content`・出来事を返せる。`ctx.state` に書いたものを、出来事に載せる）と、直す係の列 `NODE_BUILDERS`・入口 `node()`・エージェントもノード（`BaseAgent` が `BaseNode` を継ぐ。`runImpl`）・入力を user の発言にし、答えの文章を出力にする `runLlmAgentAsNode`・`LlmAgent` の `includeContents` と `getCurrentTurnContents`・入力と出力の形 `inputSchema`・`outputSchema` と `NodeSchemaValidationError`・辺の列と `ctx.runNode` に、関数とエージェントをそのまま書ける。**ノードを順に進める `Workflow` は、まだ無い** |
 | `ep32` | 第 32 回 枝分かれと合流 | グラフを回す `Workflow`（整理券のあるノードを全部始め、どれか 1 つが終わるたびに次を積む。`maxConcurrency`。1 つが失敗したら兄弟に合図する）・整理券 `Trigger`・合流の `JoinNode`（前の全員が終わってから 1 回だけ動く）・同じノードを列の数だけ並べて動かす `ParallelWorker` と `node(…, { parallelWorker: true })`・枝の名前 `BranchPath`・`createSubBranch`・`commonPrefixOf`・`RunNodeOptions` の `useSubBranch`・`overrideBranch`・`overrideNodePath`。**続きから動かすこと・失敗のやり直し・`Runner` にじかに渡すことは、まだできない** |
+| `ep33` | 第 33 回 ワークフローに人の確認を挟む | 人への頼み `RequestInput` と `isRequestInput`・頼みと返事を出来事の形にする `createRequestInputEvent`・`createRequestInputResponse`・返事の形を確かめる `responseSchema` と `interruptResponseMismatch`・届いた返事を読む `resolvedInterruptResponses`・`unwrapResponse`・返事が来たときの動き方 `rerunOnResume` と `ctx.resumeInputs`・`NodeResult`・`Runner` に `Workflow` をじかに渡す `runNodeAsInvocation`。終わったノードを飛ばす所は、まだ無い |
 
 第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
@@ -1538,6 +1539,68 @@ new Workflow({ name: 'buy', edges: [['START', [shopA, shopB, shopC], join, compa
 - グラフの代わりに関数で書く `dynamicEntry`、出力が出るまで待つ `waitForOutput`、失敗を出来事にして流す所（`reportNodeError`）は、ありません。
 - 本物は `Runner` に `Workflow` をじかに渡せます（`run_node_as_invocation.ts`）。mini-adk はまだなので、実行例の `run` が代わりをします。
 
+### 第 33 回 ワークフローに人の確認を挟む（`ep33`）
+
+止まったノードは、人の返事を、どうやって受け取るのか。
+
+```ts
+function ask(_ctx: NodeContext, input: Quote) {
+  return new RequestInput({ message: '買ってよいですか？', responseSchema: z.object({ approved: z.boolean() }) });
+}
+function decide(_ctx: NodeContext, reply: { approved: boolean }) { … }   // 返事は、ここに届く
+
+const runner = new InMemoryRunner({ agent: new Workflow({ name: 'purchase', edges: [['START', quote, ask, decide, …]] }) });
+// 1 回目の runAsync: 質問を渡す → 頼みの出来事（id 付き）が流れて、終わる
+// 2 回目の runAsync: その id を付けた返事を渡す → decide から先が進む
+newMessage: { role: 'user', parts: [createRequestInputResponse(id, { approved: true })] }
+```
+
+**受け取りません。** 聞いたノードは、もう動きません。返事がそのまま「聞いたノードの出力」になり、次のノードの入力になります。
+
+止まるまで（行は本物の `core/src/`）:
+
+1. **頼みを出す**: ノードが `RequestInput`（`workflow/request_input.ts` 64 行）を返す。`workflow/base_node.ts` 172〜174 行が見つけて、`createRequestInputEvent`（`workflow/utils/hitl_utils.ts` 53 行）を呼ぶ。
+2. **出来事になる**: `adk_request_input` という関数呼び出しと、同じ id の「待ち」の印（`longRunningToolIds`）。長く走る道具（第 26 回）と同じ形。
+3. **箱に控える**: `workflow/node_runner.ts` 437〜440 行で、id を `interruptIds` に入れる。
+4. **次へ進まない**: `workflow/workflow.ts` 558〜562 行で `WAITING` にして、戻る。次の整理券を積まない。動くものが無くなり、`finalize`（726〜729 行）が id を渡して終わる。
+
+返事で進むまで:
+
+1. **届く**: `runner/runner.ts` 700 行で、返事が Session に入る。1165〜1167 行で、`Workflow` なら `runNodeAsInvocation`（`workflow/run_node_as_invocation.ts` 51 行）へ。
+2. **読み直す**: `workflow/workflow.ts` 249 行の `applyResumeInputs`（306 行）→ `workflow/utils/rehydration_utils.ts` 184 行の `resolvedInterruptResponses`。待ちの印のある id と、返事の id を合わせ、`ctx.resumeInputs` に入れる。
+3. **START から、もう一度**: 260 行。前の番の続きの行から動くのではない。グラフを、頭からたどり直す。
+4. **聞いたノードの番**: `workflow.ts` 480〜503 行。中身を動かさず、返事を出力にした結果を置く。あとは、ふつうに終わったノードと同じで、次へ渡る（550 行 → 584 行 → 616 行）。
+
+| `rerunOnResume` | 返事が来ると | 使いどころ |
+|---|---|---|
+| `false`（関数の既定） | 中身は動かない。返事が出力になる | 聞くノードと、決めるノードを分ける |
+| `true` | 中身が頭からもう 1 回動く。`ctx.resumeInputs[id]` に返事がある（id は自分で決めておく） | 聞くのと決めるのを、1 つのノードで |
+
+- **返事の形**: `{ result: 値 }` と包めば、値だけが届きます。中が JSON の文字なら読みます。`responseSchema` があれば、オブジェクトの返事だけを確かめ、違えば投げます。頼みは待ったままなので、もう一度答えられます。文字だけの返事は、確かめません。
+- 知らない id への返事と、済んだ頼みへの 2 回目の返事は、投げます。
+- 並んだノードの 1 つが聞いても、隣のノードは最後まで動きます（`WAITING` のノードがあっても、動いているものは待つ）。
+- 頼みと返事は、モデルに渡す会話からは外します（`agents/processors/content_processor_utils.ts` 299〜303 行）。
+
+| ファイル | 中身 | 本物であたる所（`core/src/`） |
+|---|---|---|
+| `src/workflow/request_input.ts` | 人への頼み | 同じ名前のファイル |
+| `src/workflow/utils/hitl_utils.ts` | 頼みと返事を、出来事の形に | 同じ名前のファイル（認証の分は無い） |
+| `src/workflow/utils/rehydration_utils.ts` | 届いた返事を読む | 同じ名前のファイルの 184〜267・508〜563 行 |
+| `src/workflow/run_node_as_invocation.ts` | ノードを、1 回の実行としてまるごと動かす | 同じ名前のファイルの 51〜129・182〜192 行 |
+| `src/workflow/workflow.ts` | 返事を読む `applyResumeInputs`・返事を出力にする所 | `workflow.ts` 306〜317・475〜503 行 |
+| `src/workflow/base_node.ts`・`node_context.ts`・`node_runner.ts` | `rerunOnResume`・`resumeInputs`・`NodeResult` | 172〜176 行・192〜194 行・194 行 |
+| `src/runner/runner.ts` | `Workflow` を根として回す | 465〜492・1162〜1171 行 |
+| `src/agents/framework_function_calls.ts` | `adk_request_input` の名前 | 同じ名前のファイルの 22 行 |
+| `examples/ep33.ts` | 実行例（`npm run ep33 -- stop`・`yes`・`no`・`session`・`rerun`・`two`・`shape`・`wrong`） | — |
+| `test/ep33_request_input.test.ts` | 上の動きのテスト 32 個 | `core/test/workflow/hitl_test.ts`・`hitl_flow_test.ts`・`resume_test.ts`・`rehydration_scope_test.ts`・`run_node_as_invocation_test.ts` の同じ場合に合わせた |
+
+本物との違い:
+
+- **終わったノードも、続きのたびに、もう 1 回動きます**（実行例の `quote`）。入力は、はじめの質問です。本物は、Session に残った出力を使って飛ばします（`workflow.ts` 458〜473 行）。第 34 回で足します。それまでは、聞くノードより前に、2 回してはいけない仕事を置かないでください。
+- **実行の id**: mini-adk は、第 28 回の仕組みで返事の id から聞いた実行を探し、同じ id で続けます。本物は、`Workflow` では番ごとに新しい id にして、「待ちで終わった番」をつなげて 1 つの実行と見なします（`rehydration_utils.ts` 68 行の `eventsForCurrentRun`）。
+- 本物は、待っている頼みが 1 つなら、ただの文章も返事と見なします（`run_node_as_invocation.ts` 143〜172 行）。mini-adk では、新しい質問になります。
+- `ctx.runNode` で動かした中のノードや、`ParallelWorker` の中で聞く形は、続きから進みません（番号を振る係 `dynamic_node_scheduler.ts` が無いため）。認証の頼みもありません。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -1576,6 +1639,7 @@ $ npm run ep29 -- graph     # 第 29 回の実行例（ワークフローの形�
 $ npm run ep30 -- done      # 第 30 回の実行例（ノードを 1 つ動かす。wait・throw・report・recover・slow・value・order・child も、どれも claude を呼ばない）
 $ npm run ep31 -- chain     # 第 31 回の実行例（関数とエージェントをノードにする。graph・returns・state・session・history・team・child・schema も claude を呼ばない。claude は 1 回起動する）
 $ npm run ep32 -- join      # 第 32 回の実行例（枝分かれと合流。naive・route 25000・route 40000・skip・branch・worker・pool・agents・fail も、どれも claude を呼ばない）
+$ npm run ep33 -- yes       # 第 33 回の実行例（人の確認を挟む。返事は台本。stop・no・session・rerun・two・shape・wrong も、どれも claude を呼ばない）
 ```
 
 ## 作り
@@ -1593,7 +1657,7 @@ $ npm run ep32 -- join      # 第 32 回の実行例（枝分かれと合流。n
 - `src/utils/` … 小さな道具の関数（枝を比べる `isSegmentPrefix`。第 15 回から。細切れを束ねる `StreamingResponseAggregator`。第 17 回から。エージェントのファイルを読む `AgentFile` と、ファイルの読み書き。第 18 回から。記録を書く先 `logger`。第 23 回から。出来事の通り道 `AsyncQueue`。第 30 回から）。
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
 - `src/plugins/` … プラグインの形（`BasePlugin`。第 21 回から）と、登録したプラグインを順に呼ぶ `PluginManager`（第 22 回から）。ログを取る `LoggingPlugin`（第 23 回から）。失敗した道具をやり直させる `ReflectAndRetryToolPlugin`（第 24 回から）。全部のエージェントに同じ指示を足す `GlobalInstructionPlugin`（第 25 回から）。
-- `src/workflow/` … ワークフロー。ノードの土台 `BaseNode` と、辺の表 `Graph`（第 29 回から）。ノードを 1 つ動かす `executeChildNode` と、渡す箱 `NodeContext`（第 30 回から）。関数のノード `FunctionNode` と、エージェントをノードとして動かす `runLlmAgentAsNode`（第 31 回から）。グラフを回す `Workflow` と、合流の `JoinNode`、列の数だけ動かす `ParallelWorker`（第 32 回から）。
+- `src/workflow/` … ワークフロー。ノードの土台 `BaseNode` と、辺の表 `Graph`（第 29 回から）。ノードを 1 つ動かす `executeChildNode` と、渡す箱 `NodeContext`（第 30 回から）。関数のノード `FunctionNode` と、エージェントをノードとして動かす `runLlmAgentAsNode`（第 31 回から）。グラフを回す `Workflow` と、合流の `JoinNode`、列の数だけ動かす `ParallelWorker`（第 32 回から）。人への頼み `RequestInput` と、`Workflow` を 1 回の実行として動かす `runNodeAsInvocation`（第 33 回から）。
 - `src/apps/` … 実行の設定。答えを待つ間は止まり、返事で続きから動く `ResumabilityConfig`（第 27 回・第 28 回）。
 - `src/cli_entrypoint.ts` と `src/cli/` … 端末から動かす `run` コマンド（第 18 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。

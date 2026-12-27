@@ -15,18 +15,21 @@
 //
 // 第 31 回: 今の番の発言だけを読む getCurrentTurnContents（348〜388 行）を足した。
 //
+// 第 33 回: ワークフローが人に頼んだ出来事と、その返事は、モデルに見せない（isRequestInputEvent。315〜328 行）。モデルが頼んだものではないため。
+//
 // 本物との違い: 本物は、adk- で始まる関数呼び出しの id を外し、
 // 考えた過程（thought）の Part を見せないようにしてから並べる。mini-adk は、どちらもしない。
 import type { Content } from '../../genai_types.ts';
 import { createEvent, getFunctionCalls, getFunctionResponses } from '../../events/event.ts';
 import type { Event } from '../../events/event.ts';
+import { REQUEST_INPUT_FUNCTION_CALL_NAME } from '../framework_function_calls.ts';
 import { isSegmentPrefix } from '../../utils/branch_trie.ts';
 
 /** agentName を渡さなければ、第 13 回までと同じく、content を写して並べるだけ。currentBranch を渡さなければ、全部の枝を読む */
 export function getContents(events: readonly Event[], agentName?: string, currentBranch?: string): Content[] {
   const filteredEvents: Event[] = [];
   for (const includedEvent of events) {
-    if (!isEventBelongsToBranch(includedEvent, currentBranch)) {
+    if (!isEventBelongsToBranch(includedEvent, currentBranch) || isRequestInputEvent(includedEvent)) {
       continue;
     }
     const event = agentName && isEventFromAnotherAgent(agentName, includedEvent) ? convertForeignEvent(includedEvent) : includedEvent;
@@ -41,6 +44,11 @@ export function getContents(events: readonly Event[], agentName?: string, curren
   return resultEvents.flatMap((event) => (event.content ? [structuredClone(event.content)] : []));
 }
 
+/** 第 33 回: 人への頼み（adk_request_input）か、その返事か（本物の 315〜328 行） */
+function isRequestInputEvent(event: Event): boolean {
+  return [...getFunctionCalls(event), ...getFunctionResponses(event)].some(({ name }) => name === REQUEST_INPUT_FUNCTION_CALL_NAME);
+}
+
 /**
  * 第 31 回: 今の番の発言だけ。後ろから見て、はじめの user（か、ほかの係）の発言を、番の始まりとする（本物の 348〜388 行）。
  * その発言が関数の返事なら、もとの呼び出しまで、始まりを戻す（turnStart。431〜453 行）。
@@ -50,6 +58,7 @@ export function getCurrentTurnContents(events: readonly Event[], agentName: stri
     (event) =>
       !!event.content?.parts?.length &&
       isEventBelongsToBranch(event, currentBranch) &&
+      !isRequestInputEvent(event) &&
       (event.author === 'user' || (isEventFromAnotherAgent(agentName, event) && !!convertForeignEvent(event))),
   );
   if (anchor === -1) {

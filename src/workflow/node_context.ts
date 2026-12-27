@@ -6,9 +6,10 @@
 //   動かした側から見ると … ノードが残したもの（output・route・interruptIds）を読む所
 //
 // 第 31 回: runNode に、関数とエージェントもそのまま渡せるようにした。エージェントに渡す箱を返す getInvocationContext（252〜254 行）も足した。
+// 第 33 回: 人の返事を読む所 resumeInputs（192〜194 行）と、ノードが残したものだけの形 NodeResult（63〜76 行）を足した。
 //
 // 本物との違い: runNode に、道具（BaseTool）は渡せない。
-// 番号を振り、続きから動かすときに前の結果を使う係（scheduler）・返事の控え（resumeInputs）・認証・
+// 番号を振り、続きから動かすときに前の結果を使う係（scheduler）・認証・
 // 書いてよい状態の決まり（stateSchema）・出来事をじかに流す emit は、まだ無い。
 import type { InvocationContext } from '../agents/invocation_context.ts';
 import type { Event } from '../events/event.ts';
@@ -30,6 +31,16 @@ export interface NodeContextOptions {
   nodePath: string;
   /** 何回目の実行か */
   runId: string;
+  /** 第 33 回: 人の返事。頼みの id → 返事 */
+  resumeInputs?: Record<string, unknown>;
+}
+
+/** 第 33 回: ノードが残したもの。動かさずに済ませたノードは、箱の代わりに、これだけを返す */
+export interface NodeResult {
+  output: unknown;
+  route?: RouteValue | RouteValue[];
+  branch?: string;
+  interruptIds: string[];
 }
 
 export class NodeContext {
@@ -38,6 +49,8 @@ export class NodeContext {
   readonly nodePath: string;
   readonly runId: string;
   readonly actions: EventActions = createEventActions();
+  /** 第 33 回: 人の返事。頼みの id で引く。まだなら undefined（'toString' のような名前を引いても、何も出ない入れ物） */
+  readonly resumeInputs: Record<string, unknown>;
 
   /** ノードが残した出力 */
   output: unknown = undefined;
@@ -59,6 +72,7 @@ export class NodeContext {
     this.channel = opts.channel;
     this.nodePath = opts.nodePath;
     this.runId = opts.runId;
+    this.resumeInputs = Object.assign(Object.create(null), opts.resumeInputs);
     this._state = new State(opts.invocationContext.session.state, this.actions.stateDelta);
   }
 

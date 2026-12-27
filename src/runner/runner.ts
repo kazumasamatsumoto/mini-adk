@@ -5,7 +5,7 @@
 //   → runAsyncWithPlugins（944〜1020 行）→ runRoot（1162〜1171 行）が agent.runAsync を回し
 //   → processAndAppendEvent（1179〜1222 行）で出来事を足してから yield する。
 //
-// 本物との違い: ワークフロー・ファイル（artifact）・記憶（memory）・圧縮（compaction）・
+// 本物との違い: ファイル（artifact）・記憶（memory）・圧縮（compaction）・
 // 実行の記録（telemetry）・道具の後片付け（close）は作っていない。
 // 第 11 回: 状態の変更（stateDelta）を、質問と一緒に渡せるようにした。質問の出来事の actions に載り、appendEvent が state に移す。
 // 第 12 回: 1 回の実行の箱 InvocationContext を作り（本物の 595〜649・805〜813 行）、質問を足す所・エージェント・出来事を足す所に渡す。
@@ -22,6 +22,9 @@
 //   返事の id から、もとの呼び出しの実行の id を探し（resolveInvocationId。本物の 1916〜2025 行）、
 //   同じ実行の id で箱を作り、返事をセッションに足し、控えを組み立て直してから回す（setupContextForResumedInvocation。850〜927 行）。
 //   設定が無いときも、返事は、呼び出したエージェントに届く（determineAgentForResumption の Case 1。1624〜1680 行）。ただし、上の係の続きには戻らない。
+// 第 33 回: ワークフロー（Workflow）も、根として渡せる（runRoot。1162〜1171 行）。人への頼みの返事が届いたら、聞いた実行と同じ id で動かす。
+//   本物は、ワークフローでは番ごとに新しい id にする（465〜492 行）。1 つの実行の範囲を、id ではなく、待ちで終わったかどうかで決めるため（mini-adk は、id で決める）。
+import { isBaseAgent } from '../agents/base_agent.ts';
 import type { BaseAgent } from '../agents/base_agent.ts';
 import { findEventByFunctionCallId, findMatchingFunctionCall, getConflictingFunctionResponseAuthors } from '../agents/functions.ts';
 import { InvocationContext, newInvocationContextId, requireAgent } from '../agents/invocation_context.ts';
@@ -40,13 +43,15 @@ import type { BaseSessionService } from '../sessions/base_session_service.ts';
 import type { Session } from '../sessions/session.ts';
 import { isInvocationCancellation, toError } from '../utils/error_utils.ts';
 import { logger } from '../utils/logger.ts';
+import { runNodeAsInvocation } from '../workflow/run_node_as_invocation.ts';
+import type { RunnableRoot } from '../workflow/run_node_as_invocation.ts';
 
 /** Runner を作るときに渡すもの。本物の RunnerConfig（126〜201 行）のうち、mini-adk で使うもの */
 export interface RunnerConfig {
   /** アプリの名前。セッションを引く表の 1 段目 */
   appName: string;
-  /** 回すエージェント（木の根） */
-  agent: BaseAgent;
+  /** 回すエージェント（木の根）。第 33 回: ワークフローでもよい */
+  agent: RunnableRoot;
   /** セッションをしまう係 */
   sessionService: BaseSessionService;
   /** 無いセッションを渡されたら作るか。既定は false（エラーにする） */
@@ -80,7 +85,7 @@ export interface RunEphemeralParams {
 
 export class Runner {
   readonly appName: string;
-  readonly agent: BaseAgent;
+  readonly agent: RunnableRoot;
   readonly sessionService: BaseSessionService;
   readonly autoCreateSession: boolean;
   readonly pluginManager: PluginManager;
@@ -161,7 +166,14 @@ export class Runner {
     const setup = { session, runConfig, stateDelta: params.stateDelta, abortSignal: params.abortSignal };
     let invocationContext: InvocationContext | undefined;
     let isResumed = false;
-    if (!this.resumabilityConfig?.isResumable) {
+    if (!isBaseAgent(this.agent)) {
+      if (!newMessage) {
+        throw new Error(`Running a workflow requires a newMessage. Session: ${sessionId}, User: ${userId}`);
+      }
+      // 第 33 回: 頼みへの返事なら、聞いた実行と同じ id。ふつうの文章なら、新しい実行
+      invocationId = resolveInvocationId({ session, newMessage, invocationId: undefined });
+      invocationContext = await this.setupContextForNewInvocation({ ...setup, newMessage, invocationId });
+    } else if (!this.resumabilityConfig?.isResumable) {
       if (!newMessage) {
         throw new Error(`Running an agent requires a newMessage or a resumable app. Session: ${sessionId}, User: ${userId}`);
       }
@@ -187,8 +199,8 @@ export class Runner {
     }
 
     // 第 28 回: 続きのはずが、もう「終わった」と書かれていたら、何も動かさない（本物の 569〜578 行）
-    const activeAgentName = requireAgent(invocationContext).name;
-    if (isResumed && Object.hasOwn(invocationContext.endOfAgents, activeAgentName) && invocationContext.endOfAgents[activeAgentName]) {
+    const activeAgentName = invocationContext.agent?.name;
+    if (isResumed && activeAgentName && Object.hasOwn(invocationContext.endOfAgents, activeAgentName) && invocationContext.endOfAgents[activeAgentName]) {
       return;
     }
 
@@ -211,6 +223,9 @@ export class Runner {
       return undefined;
     }
 
+    if (!isBaseAgent(this.agent)) {
+      return invocationContext;
+    }
     // 第 14 回: 誰に回すかを決める。最後に話したエージェントが、親に戻れるなら、その人に（本物の 828〜832 行）
     // 第 28 回: 関数の返事なら、その関数を呼んだエージェントに
     invocationContext.agent = this.determineAgentForResumption(invocationContext.session, this.agent);
@@ -260,7 +275,7 @@ export class Runner {
 
     invocationContext.populateInvocationAgentStates();
 
-    if (!Object.hasOwn(invocationContext.endOfAgents, this.agent.name)) {
+    if (isBaseAgent(this.agent) && !Object.hasOwn(invocationContext.endOfAgents, this.agent.name)) {
       invocationContext.agent = this.determineAgentForResumption(invocationContext.session, this.agent);
       if (invocationContext.agent !== this.agent) {
         restoreBranchFromHistory(invocationContext, invocationContext.agent, invocationContext.invocationId);
@@ -354,7 +369,7 @@ export class Runner {
       yield outputEvent;
     } else {
       // エージェントに箱を渡して回し、出来事を 1 つ受けるたびに足してから yield する
-      for await (const event of requireAgent(invocationContext).runAsync(invocationContext)) {
+      for await (const event of this.runRoot(invocationContext)) {
         if (invocationContext.abortSignal?.aborted) {
           break;
         }
@@ -367,6 +382,13 @@ export class Runner {
         yield outputEvent;
       }
     }
+  }
+
+  /** 第 33 回: 渡されたものを回す。エージェントなら runAsync、ワークフローなら runNodeAsInvocation（本物の 1162〜1171 行） */
+  private runRoot(invocationContext: InvocationContext): AsyncGenerator<Event, void, void> {
+    return isBaseAgent(this.agent)
+      ? requireAgent(invocationContext).runAsync(invocationContext)
+      : runNodeAsInvocation(this.agent, invocationContext);
   }
 
   /** 第 22 回: 実行を包む。投げたら onRunError、投げなければ afterRun。受け取る側が途中でやめたときも afterRun */
@@ -436,7 +458,7 @@ export class Runner {
     return new InvocationContext({
       sessionService: this.sessionService,
       invocationId: params.invocationId || newInvocationContextId(),
-      agent: this.agent,
+      agent: isBaseAgent(this.agent) ? this.agent : undefined,
       session,
       userContent,
       runConfig,
