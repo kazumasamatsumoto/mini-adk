@@ -60,6 +60,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep36` | 第 36 回 受ける側を作る | エージェントを、HTTP で頼みを受けるサーバーにする `toA2a`（`node:http` だけ。JSON-RPC の `message/send` と名刺）・届いた頼みを `Runner` に渡し、出来事を A2A の知らせに直す `A2AAgentExecutor`・`createExecutorContext`・`getFinalTaskStatusUpdate`・知らせを作る `a2a_event.ts`・受付 `DefaultRequestHandler`・`JsonRpcTransportHandler`・`InMemoryTaskStore`（本物は `@a2a-js/sdk` に任せている所）。**直せるのは文章だけ**（関数呼び出し・ファイルは第 37 回）。認証は無い |
 | `ep37` | 第 37 回 やりとりの形を変換する | 中身を 1 つずつ行き来させる `toA2APart`・`toGenAIPart`（文章・考えの途中・ファイル・関数呼び出し・関数の結果・プログラムとその結果）・出来事を行き来させる `toA2AMessage`・`toAdkEvent`・メモの名前 `A2AMetadataKeys` と `getA2AEventMetadata`・`Part` の `inlineData` ほか 4 つ。第 36 回の `A2AAgentExecutor` が、これを使うようになり、**道具の呼び出しと結果も、返事待ちの中身も、相手に届く** |
 | `ep38` | 第 38 回 呼ぶ側を作る | 遠くのエージェントを、サブエージェントと同じ形（`BaseAgent`）で使う `RemoteA2AAgent`・まだ見せていない出来事を選ぶ `toMissingRemoteSessionParts` と `presentAsUserMessage`・人の返事を待っている仕事に届ける `getUserFunctionCallAt`・控えを付ける `A2ARemoteAgentRunProcessor`・名刺を取ってきて確かめる `resolveAgentCard`・送る係 `Client`（`fetch` だけ）・時間切れの `fetchWithTimeout`・出来事の `customMetadata` |
+| `ep39` | 第 39 回 2 つのエージェントをつないで動かす | 新しい部品は無し（`src/` は `ep38` と同じ）。頼む側と受ける側を、別々のプロセスで動かす実行例 `examples/ep39.ts`（プロセス A）・`examples/ep39_shop.ts`（プロセス B。A が起こす）と、流れた文字をそのまま控える中継 `startTap`・プロセスを起こす `startShop`（`examples/ep39_parts.ts`） |
 
 第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
@@ -1870,6 +1871,44 @@ const desk = new LlmAgent({ name: 'desk', model, subAgents: [shop] }); // 手元
 気をつける所: `agentCard` に URL だけを渡すと、初めて動くまで `description` は空です。親のモデルは、説明を読んで渡す相手を選ぶので、サブエージェントにするときは、説明を自分で書くか、名刺そのものを渡してください。
 会話の中身（道具の引数と結果も）は、遠くの相手に届きます。
 
+### 第 39 回 2 つのエージェントをつないで動かす（`ep39`）
+
+別々のプロセスにいる 2 つのエージェントは、1 往復で、何をやりとりするのか。
+
+**HTTP の 2 往復だけです。流れるのは、JSON の文字だけです。** エージェントも、道具も、会話（`Session`）も、相手のプロセスには渡りません。
+
+| 回 | A が送る | B が返す |
+|---|---|---|
+| 1（初めてのときだけ） | `GET /.well-known/agent-card.json` | 名刺（`AgentCard`） |
+| 2 | `POST /jsonrpc`。封筒の中の `message` に、質問 | 封筒の中の `result` に、終わった仕事（`Task`） |
+
+1 往復の道（行は mini-adk のタグ `ep39`）:
+
+1. **A を出る**: `src/a2a/a2a_remote_agent.ts` 144 行の `client.sendMessage` → `src/a2a/client/client.ts` 33 行。35 行の `fetch` が、文字にして送る。
+2. **B に入る**: `src/a2a/agent_to_a2a.ts` 67 行の `createServer` → `src/a2a/server/` の 3 つ → `src/a2a/agent_executor.ts` 39 行の `execute`。
+3. **質問になる**: 57 行の `runner.runAsync({ userId, sessionId, newMessage })`。ここから先は、ふつうの 1 回の実行。
+4. **B を出る**: 出来事を、仕事に書き込み（`default_request_handler.ts` 63 行）、`http_handlers.ts` 33 行の `sendJson` が、文字にして返す。
+5. **A の出来事になる**: `client.ts` 48 行で返り、`a2a_remote_agent.ts` 150 行の `toAdkEvent` が、出来事 1 つにする。
+
+- **会話は、プロセスごとに 1 つずつあります。** 同じ話でも、A には 2 件（質問と、答え）、B には 4 件（質問・道具の呼び出し・結果・答え）です（実行例の `talk`）。つないでいるのは、`contextId` だけです。
+- `InMemorySessionService` は、プロセスのメモリの中です。B を起こし直すと、`contextId` が同じでも、B は前の話を覚えていません。A は、B がもう見たはずの分を送らないので、話がつながらなくなります（`restart`）。続けたいなら、受ける側の会話を、プロセスの外にしまう必要があります。
+- 名刺にも、頼みにも、返事にも、指示文（`instruction`）は出てきません。道具の引数と結果は、返事に載ります。
+
+本物の例: `samples/` の A2A の例は `samples/a2a/agent.ts` の 1 つで、1 つのプロセスの中だけで動き、通信はしません（`createInMemoryA2AClient` が、`executor.execute` を直接呼ぶ）。
+別のプロセスとつなぐ所は、テストにあります（`tests/integration/a2a/basic/a2a_agent_test.ts`）。`tests/cross_language/a2a/` では、Go で書いた相手ともつないでいます。
+
+| ファイル | 中身 | 本物であたる所 |
+|---|---|---|
+| `examples/ep39.ts` | プロセス A。実行例（`npm run ep39 -- ask`・`trace`・`wire`・`talk`・`restart`・`team`・`claude`） | `tests/integration/a2a/basic/a2a_agent_test.ts` |
+| `examples/ep39_shop.ts` | プロセス B。店員を 1 人、サーバーにして待つ | `adk api_server --a2a`（`dev/src/server/adk_api_server.ts`） |
+| `examples/ep39_parts.ts` | プロセスを起こす `startShop`・流れた文字を控える `startTap`・しまうたびに書く `NotedSessionService` | `tests/integration/test_case_utils.ts` の `BaseTestServer` |
+| `test/ep39_two_processes.test.ts` | 上の動きのテスト 24 個（本当に別のプロセスを起こす） | — |
+
+本物との違い:
+
+- 本物は、名刺に `streaming: true` と書くのが既定なので、ふつうは `message/stream` で送り、返事を少しずつ受け取ります。mini-adk は、`message/send` で、1 回にまとめて受け取ります。
+- `wire` は、間に中継（同じマシンの中）を 1 つ置いて、通った文字を控えます。名刺には、中継のポートを書かせます。名刺を取った所と違う宛先は、A が断るためです。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -1914,6 +1953,7 @@ $ npm run ep35 -- card      # 第 35 回の実行例（A2A の名刺を作る。
 $ npm run ep36 -- once      # 第 36 回の実行例（頼みを HTTP で受けるサーバー。127.0.0.1 だけで待ち、終わったら止める。card・trace・talk・broken・closed も claude を呼ばない。claude は 3〜4 回起動する）
 $ npm run ep37 -- parts     # 第 37 回の実行例（ADK と A2A の形を行き来させる。trip・wait は 127.0.0.1 のサーバーを通す。other・lost も、どれも claude を呼ばない）
 $ npm run ep38 -- swap      # 第 38 回の実行例（遠くのエージェントを呼ぶ。サーバーは 127.0.0.1。team・card・diff・wait・down も claude を呼ばない。claude は 3 回くらい起動する）
+$ npm run ep39 -- wire      # 第 39 回の実行例（2 つのプロセスの 1 往復。B は 127.0.0.1 で待ち、終わったら止める。ask・trace・talk・restart・team も claude を呼ばない。claude は 3 回くらい起動する）
 ```
 
 ## 作り
