@@ -278,3 +278,11 @@ export { toA2AMessage, toAdkEvent } from './a2a/event_converter_utils.ts';
 export { A2AMetadataKeys } from './a2a/metadata_converter_utils.ts';
 export type { SessionIds } from './a2a/metadata_converter_utils.ts';
 export type { TaskEvent } from './a2a/server/default_request_handler.ts';
+
+// 第 38 回: A2A で頼む側。遠くのエージェントを、サブエージェントと同じ形で使う RemoteA2AAgent
+// 本物の入口も RemoteA2AAgent を出している。送る係の形（Client）は、本物では @a2a-js/sdk のもの
+export { RemoteA2AAgent } from './a2a/a2a_remote_agent.ts';
+export type { RemoteA2AAgentConfig } from './a2a/a2a_remote_agent.ts';
+export type { Client } from './a2a/client/client.ts';
+export { AdkMetadataKeys } from './a2a/metadata_converter_utils.ts';
+export type { MessageSendParams } from './a2a/types.ts';

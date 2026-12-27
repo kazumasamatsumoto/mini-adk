@@ -7,7 +7,6 @@
 //   - 認証（securitySchemes・defaultSkillSecurity）、聞き方の例（ExampleTool）、返せる形（responseModalities）、
 //     planner と codeExecutor の能力は無い（mini-adk に、もとになるものが無い）
 //   - 道具の束（toolset）が無いので、道具の列をそのまま読む（本物は canonicalTools で開く）。途中で失敗する所が無いので、受け止める所も無い
-//   - 名刺を受け取って確かめる側（resolveAgentCard。149〜488 行）は、まだ無い
 //   - isRunnableRoot は、本物では workflow/run_node_as_invocation.ts の 209〜211 行にある
 import { isBaseAgent } from '../agents/base_agent.ts';
 import { isLlmAgent } from '../agents/llm_agent.ts';
@@ -16,11 +15,12 @@ import { isLoopAgent } from '../agents/loop_agent.ts';
 import { isParallelAgent } from '../agents/parallel_agent.ts';
 import { isSequentialAgent } from '../agents/sequential_agent.ts';
 import { describeValueType } from '../utils/error_utils.ts';
+import { fetchWithTimeout } from '../utils/fetch_utils.ts';
 import { START } from '../workflow/base_node.ts';
 import type { BaseNode } from '../workflow/base_node.ts';
 import type { RunnableRoot } from '../workflow/run_node_as_invocation.ts';
 import { isWorkflow } from '../workflow/workflow.ts';
-import type { AgentCapabilities, AgentCard, AgentInterface, AgentProvider, AgentSkill } from './types.ts';
+import { AGENT_CARD_PATH, type AgentCapabilities, type AgentCard, type AgentInterface, type AgentProvider, type AgentSkill } from './types.ts';
 
 const AGENT_CARD_BUILDER_SIGNATURE_SYMBOL = Symbol.for('google.adk.agentCardBuilder');
 
@@ -249,4 +249,78 @@ function getWorkflowDescription(agent: BaseNode): string {
     return `This workflow orchestrates the following nodes: ${nodes.join('; ')}.`;
   }
   return '';
+}
+
+// ---- 第 38 回: 名刺を受け取る側。取りに行って、確かめる（本物の 149〜488 行）
+// 本物との違い:
+//   - 名刺をファイルから読む道は無い。宛先の決まりをゆるめる設定（allowInsecureRpc・allowCrossOriginRpc）も無い
+//   - 名刺を取りに行く前に、相手の住所が特別な番号（link-local）でないかを調べる所（refuseLinkLocalHost。252〜263 行）は無い
+//   - 取りに行く所（fetchAgentCard）は、本物では @a2a-js/sdk の DefaultAgentCardResolver
+
+/** 名刺そのものなら、形だけ確かめて返す。URL なら、取ってきて、宛先まで確かめる */
+export async function resolveAgentCard(
+  agentCard: AgentCard | string,
+  { timeoutMs }: { timeoutMs: number },
+): Promise<AgentCard> {
+  if (typeof agentCard !== 'string') {
+    validateResolvedAgentCard(agentCard);
+    return agentCard;
+  }
+  const source = agentCard.trim();
+  const card = await fetchAgentCard(source, timeoutMs);
+  validateResolvedAgentCard(card);
+  validateCardRpcTargets(card, source);
+  return card;
+}
+
+/** 決まった場所へ、名刺を取りに行く。別の所へ回されたら（リダイレクト）、ついて行かない */
+async function fetchAgentCard(source: string, timeoutMs: number): Promise<unknown> {
+  const url = new URL(AGENT_CARD_PATH, source);
+  const response = await fetchWithTimeout({ timeoutMs })(url, { redirect: 'manual' });
+  if (response.status >= 300 && response.status < 400) {
+    const location = response.headers.get('location');
+    throw new Error(`Refusing to follow a redirect from the agent card endpoint (status ${response.status}, location ${location}): ${url}`);
+  }
+  if (!response.ok) {
+    throw new Error(`Failed to fetch agent card from ${url}: HTTP ${response.status}`);
+  }
+  return response.json();
+}
+
+function validateResolvedAgentCard(card: unknown): asserts card is AgentCard {
+  if (typeof card !== 'object' || card === null || Array.isArray(card)) {
+    throw new Error('Agent card must be a non-null object.');
+  }
+  if (!('url' in card) || typeof card.url !== 'string' || !card.url.trim()) {
+    throw new Error('Invalid RPC URL in agent card: Agent card must have a valid URL.');
+  }
+  if (!URL.canParse(card.url)) {
+    throw new Error(`Invalid RPC URL in agent card: ${card.url}`);
+  }
+}
+
+/** 名刺に書いてある宛先を、全部確かめる。https か自分のマシンの中で、しかも、名刺を取ってきた所と同じ相手であること */
+function validateCardRpcTargets(card: AgentCard, source: string): void {
+  for (const { url } of [card, ...(card.additionalInterfaces ?? [])]) {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' && !isLoopbackHost(parsed.hostname)) {
+      throw new Error(`Agent card RPC URL must use https, or http on a loopback host: ${url}`);
+    }
+    if (!sameOriginForRpc(new URL(source), parsed)) {
+      throw new Error(`Agent card RPC URL must have the same origin as the location the card was fetched from (${source}): ${url}`);
+    }
+  }
+}
+
+/** 同じ相手か。自分のマシンを指す名前（localhost と 127.0.0.1 など）どうしなら、話し方とポートだけを比べる */
+function sameOriginForRpc(source: URL, rpc: URL): boolean {
+  if (isLoopbackHost(source.hostname) && isLoopbackHost(rpc.hostname)) {
+    return source.protocol === rpc.protocol && source.port === rpc.port;
+  }
+  return source.origin === rpc.origin;
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const bare = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  return ['localhost', '::1', '0.0.0.0', '::'].includes(bare) || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare);
 }

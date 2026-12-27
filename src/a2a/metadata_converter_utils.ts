@@ -67,3 +67,13 @@ export function getA2AEventMetadataFromActions(actions: Partial<EventActions>): 
     [A2AMetadataKeys.TRANSFER_TO_AGENT]: actions.transferToAgent,
   };
 }
+
+// ---- 第 38 回: 呼ぶ側が、手元の出来事の控え（customMetadata）に書く名前（本物の 137〜142 行の AdkMetadataKeys）
+
+/** 控えの名前の頭。ほかの人が書いた控えと、ぶつからないようにする */
+export const A2A_METADATA_KEY_PREFIX = 'a2a:';
+
+export const AdkMetadataKeys = {
+  TASK_ID: `${A2A_METADATA_KEY_PREFIX}task_id`,
+  CONTEXT_ID: `${A2A_METADATA_KEY_PREFIX}context_id`,
+} as const;

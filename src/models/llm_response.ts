@@ -26,4 +26,7 @@ export interface LlmResponse {
    * partial の出来事は、画面に早く出すためだけのもの。セッションには足さず、最後の答えにも数えない。
    */
   partial?: boolean;
+
+  /** 第 38 回: 自由な控え。本物では 77 行の customMetadata。RemoteA2AAgent が、遠くの会話と仕事の番号を書いておく */
+  customMetadata?: Record<string, unknown>;
 }

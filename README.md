@@ -59,6 +59,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep35` | 第 35 回 A2A とは何か | 別々に動くエージェント同士が話す約束 A2A（v0.3.0）の、名刺の形 `AgentCard`・`AgentSkill`・`AgentInterface`（ライブラリを足さず、自分で書いた型）と置き場所 `AGENT_CARD_PATH`・エージェントから名刺を作る `AgentCardBuilder` と `getA2AAgentCard`・できることを並べる `buildAgentSkills`。**名刺を作るだけで、通信はまだできない**（受ける側は第 36 回、呼ぶ側は第 38 回） |
 | `ep36` | 第 36 回 受ける側を作る | エージェントを、HTTP で頼みを受けるサーバーにする `toA2a`（`node:http` だけ。JSON-RPC の `message/send` と名刺）・届いた頼みを `Runner` に渡し、出来事を A2A の知らせに直す `A2AAgentExecutor`・`createExecutorContext`・`getFinalTaskStatusUpdate`・知らせを作る `a2a_event.ts`・受付 `DefaultRequestHandler`・`JsonRpcTransportHandler`・`InMemoryTaskStore`（本物は `@a2a-js/sdk` に任せている所）。**直せるのは文章だけ**（関数呼び出し・ファイルは第 37 回）。認証は無い |
 | `ep37` | 第 37 回 やりとりの形を変換する | 中身を 1 つずつ行き来させる `toA2APart`・`toGenAIPart`（文章・考えの途中・ファイル・関数呼び出し・関数の結果・プログラムとその結果）・出来事を行き来させる `toA2AMessage`・`toAdkEvent`・メモの名前 `A2AMetadataKeys` と `getA2AEventMetadata`・`Part` の `inlineData` ほか 4 つ。第 36 回の `A2AAgentExecutor` が、これを使うようになり、**道具の呼び出しと結果も、返事待ちの中身も、相手に届く** |
+| `ep38` | 第 38 回 呼ぶ側を作る | 遠くのエージェントを、サブエージェントと同じ形（`BaseAgent`）で使う `RemoteA2AAgent`・まだ見せていない出来事を選ぶ `toMissingRemoteSessionParts` と `presentAsUserMessage`・人の返事を待っている仕事に届ける `getUserFunctionCallAt`・控えを付ける `A2ARemoteAgentRunProcessor`・名刺を取ってきて確かめる `resolveAgentCard`・送る係 `Client`（`fetch` だけ）・時間切れの `fetchWithTimeout`・出来事の `customMetadata` |
 
 第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
@@ -1709,7 +1710,7 @@ const card = await getA2AAgentCard(shop, [
 
 - 認証のしかた（`securitySchemes`・`defaultSkillSecurity`）は書けません。本物でも、名刺に書くだけで、この部品が守ってくれるわけではありません（567〜569 行）。
 - 聞き方の例（`ExampleTool`）、返せる形（`responseModalities`）、`planner`・`codeExecutor` の能力は並びません。
-- ファイルや URL の名刺を受け取って確かめる `resolveAgentCard` は、ありません。
+- ファイルや URL の名刺を受け取って確かめる `resolveAgentCard` は、第 35 回の時点（タグ `ep35`）では、ありません。URL の分は、第 38 回で足しました。
 
 ### 第 36 回 受ける側を作る（`ep36`）
 
@@ -1821,6 +1822,54 @@ toA2APart({ functionCall: { id: 'c1', name: 'check_stock', args: {} } });
 気をつける所: 道具の引数と結果も、モデルの考えの途中も、頼んだ相手に届くようになりました（本物も同じです）。相手に見せたくないものは、道具の結果に入れないでください。
 ファイルは `Part` として届きますが、読めるかどうかはモデルの口しだいです（`ClaudeCliLlm` は文章だけを渡すので、ファイルは読めません）。
 
+### 第 38 回 呼ぶ側を作る（`ep38`）
+
+遠くのエージェントを、どうやって、手元のサブエージェントと同じ形で使うのか。
+
+`RemoteA2AAgent` は、`LlmAgent` と同じく `BaseAgent` を継ぎます。呼ぶ側が呼ぶのは、どちらも `runAsync`。違うのは `runAsyncImpl` の中身だけで、**モデルを呼ぶ代わりに、頼みを A2A で送り、返事を自分の名前の出来事に戻します**。
+
+```ts
+const shop = new RemoteA2AAgent({ name: 'shop', description: '椅子の在庫を答える', agentCard: 'http://127.0.0.1:8080' });
+const desk = new LlmAgent({ name: 'desk', model, subAgents: [shop] }); // 手元のエージェントと同じ場所に置く
+```
+
+1 回の頼みが通る道（行は本物の `core/src/`）:
+
+1. **呼ぶ**: `agents/llm_agent.ts` 2996 行の `nextAgent.runAsync` → `agents/base_agent.ts` 328 行 → 349 行の `runAsyncImpl` → `a2a/a2a_remote_agent.ts` 312 行。
+2. **つなぐ**: 同 316 行 → `init`（278 行）。初めて動くときに 1 回だけ、名刺を取ってきて確かめ（`agent_card.ts` 149・207・369 行）、送る係を作る。
+3. **選ぶ**: 人の返事なら、待っている仕事へ（`a2a_remote_agent_utils.ts` 40 行）。そうでなければ、相手がまだ見ていない出来事を全部（同 335 行）。
+4. **送る**: `a2a_remote_agent.ts` 399〜411 行で発言にし、483 行の `client.sendMessage`。ここから先は、本物では `@a2a-js/sdk` の担当。
+5. **戻す**: 491 行の `toAdkEvent` → 控えを付け（`a2a_remote_agent_run_processor.ts` 246 行）、500 行で `yield`。
+
+| 何を送るか | 中身 | 付ける番号 |
+|---|---|---|
+| 初めての頼み | 会話の全部。ほかのエージェントの発言は `For context:` と `[名前] said: …` に直す | なし |
+| 2 回目から | 相手が最後に答えた所より、後ろだけ | `contextId`（前の返事の控えから） |
+| 待っていた、人の返事 | 返事の出来事だけ | `contextId` と `taskId` |
+
+失敗しても投げず、`errorMessage` の入った出来事を流します。その回の頼みは、相手がまだ聞いていない話なので、次に動いたときに、もう一度送ります。
+
+| ファイル | 中身 | 本物であたる所（`core/src/`） |
+|---|---|---|
+| `src/a2a/a2a_remote_agent.ts` | `RemoteA2AAgent` | `a2a/a2a_remote_agent.ts` 104〜526 行 |
+| `src/a2a/a2a_remote_agent_utils.ts` | 何を送るかを選ぶ | `a2a/a2a_remote_agent_utils.ts` 40〜100・317〜454 行 |
+| `src/a2a/a2a_remote_agent_run_processor.ts` | 返事の控えを付ける | `a2a/a2a_remote_agent_run_processor.ts` 246〜278 行 |
+| `src/a2a/agent_card.ts` の終わり | 名刺を取ってきて、確かめる | `a2a/agent_card.ts` 149〜488 行 |
+| `src/a2a/client/client.ts` | 封筒に入れて送り、返事を開ける | `@a2a-js/sdk` に任せている |
+| `src/utils/fetch_utils.ts` | 時間切れの付いた `fetch` | `utils/fetch_utils.ts` 34〜56 行 |
+| `examples/ep38.ts` | 実行例（`npm run ep38 -- swap`・`team`・`card`・`diff`・`wait`・`down`・`claude`） | — |
+| `test/ep38_remote_a2a_agent.test.ts` | 上の動きのテスト 40 個 | `core/test/a2a/` の同じ場合に合わせた |
+
+本物との違い:
+
+- 返事は 1 回で受け取ります（`message/send` だけ）。少しずつ受け取る `sendMessageStream` と、細切れをまとめる `aggregatePartial` はありません。
+- 認証がありません。だから、認証情報を送る中身から取り除く所（`withoutCredentialParts`）もありません。
+- 名刺をファイルから読む道、宛先の決まりをゆるめる設定、取りに行く前に相手の住所を調べる所（`refuseLinkLocalHost`）はありません。
+- `clientFactory`・`messageSendConfig`・`metadata`・中身の直し方の差し替え・追跡の情報はありません。
+
+気をつける所: `agentCard` に URL だけを渡すと、初めて動くまで `description` は空です。親のモデルは、説明を読んで渡す相手を選ぶので、サブエージェントにするときは、説明を自分で書くか、名刺そのものを渡してください。
+会話の中身（道具の引数と結果も）は、遠くの相手に届きます。
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -1864,6 +1913,7 @@ $ npm run ep34 -- resume    # 第 34 回の実行例（止まった所から戻�
 $ npm run ep35 -- card      # 第 35 回の実行例（A2A の名刺を作る。通信はしない。read・secret・nodesc・team・flow・entry・wrong も、どれも claude を呼ばない）
 $ npm run ep36 -- once      # 第 36 回の実行例（頼みを HTTP で受けるサーバー。127.0.0.1 だけで待ち、終わったら止める。card・trace・talk・broken・closed も claude を呼ばない。claude は 3〜4 回起動する）
 $ npm run ep37 -- parts     # 第 37 回の実行例（ADK と A2A の形を行き来させる。trip・wait は 127.0.0.1 のサーバーを通す。other・lost も、どれも claude を呼ばない）
+$ npm run ep38 -- swap      # 第 38 回の実行例（遠くのエージェントを呼ぶ。サーバーは 127.0.0.1。team・card・diff・wait・down も claude を呼ばない。claude は 3 回くらい起動する）
 ```
 
 ## 作り
@@ -1882,7 +1932,7 @@ $ npm run ep37 -- parts     # 第 37 回の実行例（ADK と A2A の形を行�
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
 - `src/plugins/` … プラグインの形（`BasePlugin`。第 21 回から）と、登録したプラグインを順に呼ぶ `PluginManager`（第 22 回から）。ログを取る `LoggingPlugin`（第 23 回から）。失敗した道具をやり直させる `ReflectAndRetryToolPlugin`（第 24 回から）。全部のエージェントに同じ指示を足す `GlobalInstructionPlugin`（第 25 回から）。
 - `src/workflow/` … ワークフロー。ノードの土台 `BaseNode` と、辺の表 `Graph`（第 29 回から）。ノードを 1 つ動かす `executeChildNode` と、渡す箱 `NodeContext`（第 30 回から）。関数のノード `FunctionNode` と、エージェントをノードとして動かす `runLlmAgentAsNode`（第 31 回から）。グラフを回す `Workflow` と、合流の `JoinNode`、列の数だけ動かす `ParallelWorker`（第 32 回から）。人への頼み `RequestInput` と、`Workflow` を 1 回の実行として動かす `runNodeAsInvocation`（第 33 回から）。終わったノードの控えを組み立て直す `reconstructNodeRuns` と、やり直しの決まり `RetryConfig`（第 34 回から）。
-- `src/a2a/` … 別々に動くエージェント同士が話す約束 A2A。名刺の形 `AgentCard` と、それを作る `AgentCardBuilder`（第 35 回から）。頼みを受けるサーバーにする `toA2a` と、`Runner` に渡す `A2AAgentExecutor`（第 36 回から）。ADK の出来事・中身と、A2A の発言・中身を行き来させる `toA2APart`・`toGenAIPart`・`toA2AMessage`・`toAdkEvent`（第 37 回から）。`src/a2a/server/` は、本物がライブラリに任せている受付。
+- `src/a2a/` … 別々に動くエージェント同士が話す約束 A2A。名刺の形 `AgentCard` と、それを作る `AgentCardBuilder`（第 35 回から）。頼みを受けるサーバーにする `toA2a` と、`Runner` に渡す `A2AAgentExecutor`（第 36 回から）。ADK の出来事・中身と、A2A の発言・中身を行き来させる `toA2APart`・`toGenAIPart`・`toA2AMessage`・`toAdkEvent`（第 37 回から）。遠くのエージェントをサブエージェントと同じ形で呼ぶ `RemoteA2AAgent` と、`src/a2a/client/`（送る係。第 38 回から）。`src/a2a/server/` は、本物がライブラリに任せている受付。
 - `src/apps/` … 実行の設定。答えを待つ間は止まり、返事で続きから動く `ResumabilityConfig`（第 27 回・第 28 回）。
 - `src/cli_entrypoint.ts` と `src/cli/` … 端末から動かす `run` コマンド（第 18 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。
