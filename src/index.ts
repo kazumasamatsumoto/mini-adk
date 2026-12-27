@@ -247,3 +247,10 @@ export type { RunnableRoot } from './workflow/run_node_as_invocation.ts';
 export type { ErrorClass, RetryConfig } from './workflow/retry_config.ts';
 export { reconstructNodeRuns } from './workflow/utils/rehydration_utils.ts';
 export type { RehydratedNode } from './workflow/utils/rehydration_utils.ts';
+
+// 第 35 回: A2A（別々に動くエージェント同士が話す約束）の名刺 AgentCard と、それを作る関数。通信はまだしない（受ける側は第 36 回、呼ぶ側は第 38 回）
+// 本物の入口も、AgentCard などの型は @a2a-js/sdk のもの。buildAgentSkills は、本物の入口からは出していない。テストのために、ここから出す
+export { AGENT_CARD_PATH } from './a2a/types.ts';
+export type { AgentCapabilities, AgentCard, AgentInterface, AgentProvider, AgentSkill } from './a2a/types.ts';
+export { AgentCardBuilder, buildAgentSkills, getA2AAgentCard, isAgentCardBuilder } from './a2a/agent_card.ts';
+export type { AgentCardBuilderOptions, GetA2AAgentCardOptions } from './a2a/agent_card.ts';
