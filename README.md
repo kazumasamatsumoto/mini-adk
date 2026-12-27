@@ -58,6 +58,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep34` | 第 34 回 止まった所から戻す | Event の列から、ノードごとの控えを組み立て直す `reconstructNodeRuns` と `RehydratedNode`・終わったノードを動かさずに済ませる `isFastForwardable`・`makeFastForwardResult`・何回目の実行かまで入れた道 `runPath`・待ちに入ったノードの入力の控え・失敗したノードのやり直し `RetryConfig`（`retryConfig`）と `shouldRetryNode`・`getRetryDelaySeconds` |
 | `ep35` | 第 35 回 A2A とは何か | 別々に動くエージェント同士が話す約束 A2A（v0.3.0）の、名刺の形 `AgentCard`・`AgentSkill`・`AgentInterface`（ライブラリを足さず、自分で書いた型）と置き場所 `AGENT_CARD_PATH`・エージェントから名刺を作る `AgentCardBuilder` と `getA2AAgentCard`・できることを並べる `buildAgentSkills`。**名刺を作るだけで、通信はまだできない**（受ける側は第 36 回、呼ぶ側は第 38 回） |
 | `ep36` | 第 36 回 受ける側を作る | エージェントを、HTTP で頼みを受けるサーバーにする `toA2a`（`node:http` だけ。JSON-RPC の `message/send` と名刺）・届いた頼みを `Runner` に渡し、出来事を A2A の知らせに直す `A2AAgentExecutor`・`createExecutorContext`・`getFinalTaskStatusUpdate`・知らせを作る `a2a_event.ts`・受付 `DefaultRequestHandler`・`JsonRpcTransportHandler`・`InMemoryTaskStore`（本物は `@a2a-js/sdk` に任せている所）。**直せるのは文章だけ**（関数呼び出し・ファイルは第 37 回）。認証は無い |
+| `ep37` | 第 37 回 やりとりの形を変換する | 中身を 1 つずつ行き来させる `toA2APart`・`toGenAIPart`（文章・考えの途中・ファイル・関数呼び出し・関数の結果・プログラムとその結果）・出来事を行き来させる `toA2AMessage`・`toAdkEvent`・メモの名前 `A2AMetadataKeys` と `getA2AEventMetadata`・`Part` の `inlineData` ほか 4 つ。第 36 回の `A2AAgentExecutor` が、これを使うようになり、**道具の呼び出しと結果も、返事待ちの中身も、相手に届く** |
 
 第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
@@ -1763,9 +1764,62 @@ server.listen(0, '127.0.0.1');   // ポートは OS が選ぶ
 
 - 認証（`authentication`）がありません。手元で試すときだけ使ってください。
 - 答えは、終わってから 1 回で返します。少しずつ返す `message/stream`、あとから聞く `tasks/get`、止める `tasks/cancel` はありません。名刺にも `streaming: false` と書きます。
-- 関数呼び出しと、その結果は、相手に載せません。本物は、データとして載せます。
+- 関数呼び出しと、その結果は、第 36 回の時点（タグ `ep36`）では、相手に載せません。第 37 回から、データとして載せます。
 - 割り込み（`beforeExecuteCallback` など）、人への確認が残っているときに止める所（`getUnansweredRequestEvent`）、遠くから届いた印（`remoteDelivered`）はありません。
 - JSON だと名乗らない頼みは、415 で断ります。本物は、読まずに、JSON-RPC の `error` を返します。
+
+### 第 37 回 やりとりの形を変換する（`ep37`）
+
+A2A には「道具の呼び出し」という種類がありません。では、どうやって相手に届けるのか。
+
+A2A の中身（`Part`）の種類は、`text`・`file`・`data` の 3 つだけです。ADK の中身は、もっと多い。そこで、**`data` に入れて、何のデータかを、メモ（`metadata`）の `adk_type` に書いて**送ります。受け取った側は、札を見て、元の形に戻します。
+
+```ts
+toA2APart({ functionCall: { id: 'c1', name: 'check_stock', args: {} } });
+// { kind: 'data', data: { id: 'c1', name: 'check_stock', args: {} }, metadata: { adk_type: 'function_call' } }
+```
+
+| ADK の `Part` | A2A の `Part` | メモ（`metadata`） |
+|---|---|---|
+| `text` | `text` | — |
+| `text` と `thought` | `text` | `adk_thought: true` |
+| `inlineData` | `file`（`bytes`） | — |
+| `fileData` | `file`（`uri`） | — |
+| `functionCall` | `data` | `adk_type: function_call`（答えを待つなら `adk_is_long_running: true` も） |
+| `functionResponse` | `data` | `adk_type: function_response` |
+| `executableCode` | `data` | `adk_type: executable_code` |
+| `codeExecutionResult` | `data` | `adk_type: code_execution_result` |
+
+札の無い `data`（ADK でない相手から届いたもの）は、JSON の文章にして、モデルに読ませます。
+
+出来事（`Event`）の、中身でない所も、メモに書きます（`getA2AEventMetadata`）。**でも、戻すときは、全部は信じません**（`createAdkEventFromMetadata`）。メモは、相手が好きに書けるからです。
+
+| 出来事の項目 | 送るとき | 戻すとき |
+|---|---|---|
+| `content.parts` | `parts` | 戻す |
+| `longRunningToolIds` | 中身ごとの印 | 印のある `functionCall` の id を集める |
+| `errorCode`・`errorMessage`・`usageMetadata`・`actions.escalate` | メモに書く | 戻す |
+| `author`・`branch`・`invocationId` | メモに書く | **メモは読まず、受け取った側が決める** |
+| `actions.transferToAgent` | メモに書く | **戻さない** |
+| `actions.stateDelta`・`id`・`timestamp` | 送らない | 新しく作る |
+
+| ファイル | 中身 | 本物であたる所（`core/src/a2a/`） |
+|---|---|---|
+| `src/a2a/part_converter_utils.ts` | 中身を 1 つずつ、行き来させる | `part_converter_utils.ts` |
+| `src/a2a/event_converter_utils.ts` | 出来事を、行き来させる | `event_converter_utils.ts` |
+| `src/a2a/metadata_converter_utils.ts` | メモの名前と、メモを作る関数 | `metadata_converter_utils.ts` 114〜236 行 |
+| `src/a2a/a2a_event.ts`・`event_processor_utils.ts`・`agent_executor.ts` | 見分ける関数・待っている中身を載せる所・変換を呼ぶ所 | 同じ名前のファイル |
+| `examples/ep37.ts` | 実行例（`npm run ep37 -- parts`・`trip`・`wait`・`other`・`lost`） | — |
+| `test/ep37_a2a_converters.test.ts` | 上の動きのテスト 56 個 | `core/test/a2a/` の同じ場合に合わせた |
+
+本物との違い:
+
+- 直し方の差し替え（`partConverter`）、動画の情報（`videoMetadata`）、引用・検索の根拠・`customMetadata`、話し終わった印（`turnComplete`）、仕事の履歴から答えを読む所はありません。
+- 本物は、考えの途中でない文章を戻すと `thought: false` が付き、ファイルには空の `metadata` が付きます。mini-adk は、どちらも書きません。
+- 形の合わない中身（`file` の無いファイルなど）は、受付が `-32602` で断ります。
+
+気をつける所: 道具の引数と結果も、モデルの考えの途中も、頼んだ相手に届くようになりました（本物も同じです）。相手に見せたくないものは、道具の結果に入れないでください。
+ファイルは `Part` として届きますが、読めるかどうかはモデルの口しだいです（`ClaudeCliLlm` は文章だけを渡すので、ファイルは読めません）。
 
 ## 使い方
 
@@ -1809,6 +1863,7 @@ $ npm run ep33 -- yes       # 第 33 回の実行例（人の確認を挟む。�
 $ npm run ep34 -- resume    # 第 34 回の実行例（止まった所から戻す。返事も失敗も台本。table・two・loop・quiet・retry・filter・giveup・event・both も、どれも claude を呼ばない）
 $ npm run ep35 -- card      # 第 35 回の実行例（A2A の名刺を作る。通信はしない。read・secret・nodesc・team・flow・entry・wrong も、どれも claude を呼ばない）
 $ npm run ep36 -- once      # 第 36 回の実行例（頼みを HTTP で受けるサーバー。127.0.0.1 だけで待ち、終わったら止める。card・trace・talk・broken・closed も claude を呼ばない。claude は 3〜4 回起動する）
+$ npm run ep37 -- parts     # 第 37 回の実行例（ADK と A2A の形を行き来させる。trip・wait は 127.0.0.1 のサーバーを通す。other・lost も、どれも claude を呼ばない）
 ```
 
 ## 作り
@@ -1827,7 +1882,7 @@ $ npm run ep36 -- once      # 第 36 回の実行例（頼みを HTTP で受け�
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
 - `src/plugins/` … プラグインの形（`BasePlugin`。第 21 回から）と、登録したプラグインを順に呼ぶ `PluginManager`（第 22 回から）。ログを取る `LoggingPlugin`（第 23 回から）。失敗した道具をやり直させる `ReflectAndRetryToolPlugin`（第 24 回から）。全部のエージェントに同じ指示を足す `GlobalInstructionPlugin`（第 25 回から）。
 - `src/workflow/` … ワークフロー。ノードの土台 `BaseNode` と、辺の表 `Graph`（第 29 回から）。ノードを 1 つ動かす `executeChildNode` と、渡す箱 `NodeContext`（第 30 回から）。関数のノード `FunctionNode` と、エージェントをノードとして動かす `runLlmAgentAsNode`（第 31 回から）。グラフを回す `Workflow` と、合流の `JoinNode`、列の数だけ動かす `ParallelWorker`（第 32 回から）。人への頼み `RequestInput` と、`Workflow` を 1 回の実行として動かす `runNodeAsInvocation`（第 33 回から）。終わったノードの控えを組み立て直す `reconstructNodeRuns` と、やり直しの決まり `RetryConfig`（第 34 回から）。
-- `src/a2a/` … 別々に動くエージェント同士が話す約束 A2A。名刺の形 `AgentCard` と、それを作る `AgentCardBuilder`（第 35 回から）。頼みを受けるサーバーにする `toA2a` と、`Runner` に渡す `A2AAgentExecutor`（第 36 回から）。`src/a2a/server/` は、本物がライブラリに任せている受付。
+- `src/a2a/` … 別々に動くエージェント同士が話す約束 A2A。名刺の形 `AgentCard` と、それを作る `AgentCardBuilder`（第 35 回から）。頼みを受けるサーバーにする `toA2a` と、`Runner` に渡す `A2AAgentExecutor`（第 36 回から）。ADK の出来事・中身と、A2A の発言・中身を行き来させる `toA2APart`・`toGenAIPart`・`toA2AMessage`・`toAdkEvent`（第 37 回から）。`src/a2a/server/` は、本物がライブラリに任せている受付。
 - `src/apps/` … 実行の設定。答えを待つ間は止まり、返事で続きから動く `ResumabilityConfig`（第 27 回・第 28 回）。
 - `src/cli_entrypoint.ts` と `src/cli/` … 端末から動かす `run` コマンド（第 18 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。

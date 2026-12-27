@@ -36,7 +36,8 @@ const shop = (responses: LlmResponse[], config = {}) => {
   return { model, agent: new LlmAgent({ name: 'shop', description: '家具屋', model, ...config }) };
 };
 const message = (text: string, more = {}) => ({ kind: 'message', role: 'user', messageId: 'm1', parts: [{ kind: 'text', text }], ...more });
-const textOf = (task: Task, i = 0) => (task.artifacts?.[i]?.parts[0] as { text: string }).text;
+/** できたもののうち、文章だけを、届いた順に */
+const textsOf = (task: Task) => (task.artifacts ?? []).flatMap(({ parts }) => parts.flatMap((part) => (part.kind === 'text' ? [part.text] : [])));
 
 const servers: Server[] = [];
 beforeEach(() => setLogger(null));
@@ -118,17 +119,24 @@ describe('1 往復', () => {
     expect(result.history).toEqual([expect.objectContaining({ messageId: 'm1', taskId: result.id, contextId: result.contextId })]);
   });
 
-  test('道具を使っても、返るのは答えの文章だけ（関数呼び出しは、まだ載せない）', async () => {
+  test('道具を使うと、呼び出し・結果・答えが、1 つずつ順に返る（第 37 回から。第 36 回の時点では、答えの文章だけだった）', async () => {
     const stock = new FunctionTool({ name: 'check_stock', description: '在庫', execute: () => ({ count: 3 }) });
     const { agent } = shop([call('check_stock'), say('3 脚あります')], { tools: [stock] });
     const { result } = await send(await open(agent), message('椅子はある?'));
-    expect(result.artifacts?.map((artifact) => artifact.parts)).toEqual([[{ kind: 'text', text: '3 脚あります' }]]);
+    expect(result.artifacts?.map((artifact) => artifact.parts)).toEqual([
+      [{ kind: 'data', data: { id: 'c1', name: 'check_stock', args: {} }, metadata: { adk_type: 'function_call' } }],
+      [{ kind: 'data', data: { id: 'c1', name: 'check_stock', response: { count: 3 } }, metadata: { adk_type: 'function_response' } }],
+      [{ kind: 'text', text: '3 脚あります' }],
+    ]);
   });
 
-  test('考えの途中（thought）は、答えに混ぜない', async () => {
+  test('考えの途中（thought）は、印を付けて返す。答えとは見分けられる（第 37 回から。第 36 回の時点では、送らなかった）', async () => {
     const { agent } = shop([{ content: { role: 'model', parts: [{ text: '考え中', thought: true }, { text: '答え' }] } }]);
     const { result } = await send(await open(agent), message('椅子はある?'));
-    expect(result.artifacts?.[0]?.parts).toEqual([{ kind: 'text', text: '答え' }]);
+    expect(result.artifacts?.[0]?.parts).toEqual([
+      { kind: 'text', text: '考え中', metadata: { adk_thought: true } },
+      { kind: 'text', text: '答え' },
+    ]);
   });
 
   test('同時に来た 2 つの頼みは、別の会話・別の仕事になる', async () => {
@@ -184,7 +192,7 @@ describe('会話の番号（contextId）と、仕事の番号（taskId）', () =
     const second = (await send(url, message('どうなった?', { messageId: 'm2', taskId: first.id }))).result;
     expect(second).toMatchObject({ id: first.id, contextId: first.contextId, status: { state: 'completed' } });
     expect(second.history?.map((item) => item.messageId)).toEqual(['m1', 'm2']);
-    expect(textOf(second, 1)).toBe('まだです');
+    expect(textsOf(second)).toEqual(['店長に聞いています', 'まだです']);
   });
 });
 
@@ -227,7 +235,9 @@ describe('失敗の返り方', () => {
     ['params が無い', { jsonrpc: '2.0', id: 1, method: 'message/send' }, 200, -32602],
     ['messageId が無い', { jsonrpc: '2.0', id: 1, method: 'message/send', params: { message: message('a', { messageId: undefined }) } }, 200, -32602],
     ['parts が空', { jsonrpc: '2.0', id: 1, method: 'message/send', params: { message: message('a', { parts: [] }) } }, 200, -32602],
-    ['文章でない', { jsonrpc: '2.0', id: 1, method: 'message/send', params: { message: message('a', { parts: [{ kind: 'data', data: {} }] }) } }, 200, -32005],
+    ['知らない種類の中身', { jsonrpc: '2.0', id: 1, method: 'message/send', params: { message: message('a', { parts: [{ kind: 'video' }] }) } }, 200, -32602],
+    ['データの中身が無い', { jsonrpc: '2.0', id: 1, method: 'message/send', params: { message: message('a', { parts: [{ kind: 'data' }] }) } }, 200, -32602],
+    ['ファイルの中身も置き場所も無い', { jsonrpc: '2.0', id: 1, method: 'message/send', params: { message: message('a', { parts: [{ kind: 'file', file: {} }] }) } }, 200, -32602],
   ])('読めない頼みは、モデルを呼ばずに断る: %s', async (_label, body, status, code) => {
     const { model, agent } = shop([say('はい')]);
     const response = await post(await open(agent), body);

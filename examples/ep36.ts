@@ -3,6 +3,7 @@
 //   card … 名刺を取りに行く　once … 1 回頼む　trace … 1 回の頼みが通る道　talk … 会話の番号を付けて、続きを話す
 //   broken … 失敗の返り方　closed … 認証なしだと書かなかったら　claude … 同じサーバーの後ろを、claude コマンドのモデルにする（claude を 3〜4 回起動する）
 // サーバーは、自分のマシンの中（127.0.0.1）だけで待ち受け、ポートは OS に選ばせる。終わったら止める。
+// 第 37 回から、道具の呼び出しと結果も、答えと一緒に返る（文章でないものは、(data) と書く）。
 // 頼む側は、fetch で封筒を 1 つ送るだけ（頼む側を部品にするのは第 38 回）。家具屋は、説明のための例。
 import type { AddressInfo } from 'node:net';
 import {
@@ -18,7 +19,7 @@ import {
   setLogger,
   toA2a,
 } from '../src/index.ts';
-import type { A2AEvent, BaseLlm, Content, Event, LlmResponse, Task } from '../src/index.ts';
+import type { BaseLlm, Content, Event, LlmResponse, Task, TaskEvent } from '../src/index.ts';
 
 const [mode = 'once'] = process.argv.slice(2);
 if (mode !== 'closed') setLogger(null);
@@ -53,7 +54,7 @@ async function send(text: string, contextId?: string): Promise<Task> {
   return (await post(JSON.stringify(envelope))).body.result;
 }
 
-const answer = ({ artifacts, status }: Task) => `[${status.state}] ${artifacts?.map(({ parts }) => (parts[0] as { text: string }).text).join(' / ')}`;
+const answer = ({ artifacts, status }: Task) => `[${status.state}] ${artifacts?.flatMap(({ parts }) => parts.map((part) => (part.kind === 'text' ? part.text : `(${part.kind})`))).join(' / ')}`;
 const short = (id: string) => id.slice(0, 8);
 
 if (mode === 'closed') {
@@ -74,7 +75,7 @@ if (mode === 'trace') {
       return undefined;
     }
   }
-  const publish = (event: A2AEvent) =>
+  const publish = (event: TaskEvent) =>
     console.log(`      → 知らせ  ${event.kind}  ${'status' in event ? event.status.state : JSON.stringify(event.artifact.parts)}`);
   const executor = new A2AAgentExecutor({ runner: new InMemoryRunner({ agent: shop, plugins: [new Watch('watch')] }) });
   const userMessage = { role: 'user' as const, messageId: 'm1', parts: [{ kind: 'text' as const, text: '椅子はありますか?' }] };

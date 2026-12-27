@@ -1,5 +1,5 @@
 // 第 36 回: 頼みを受け付けられないときのエラー。番号は、仕様の 8 章（-32700〜-32600 は JSON-RPC 2.0 の決まり、-32001 からは A2A の決まり）。
-// 本物では @a2a-js/sdk の A2AError。文も、それに合わせた（contentTypeNotSupported だけは、SDK に無いので、仕様から足した）。
+// 本物では @a2a-js/sdk の A2AError。文も、それに合わせた。
 
 export class A2AError extends Error {
   readonly code: number;
@@ -34,8 +34,5 @@ export class A2AError extends Error {
   }
   static unsupportedOperation(operation: string) {
     return new A2AError(-32004, `Unsupported operation: ${operation}`);
-  }
-  static contentTypeNotSupported(kind: string) {
-    return new A2AError(-32005, `Incompatible content types: ${kind}`);
   }
 }

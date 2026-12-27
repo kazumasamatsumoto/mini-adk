@@ -3,10 +3,11 @@ import * as miniAdk from '../src/index.ts';
 
 // 入口（src/index.ts）から出しているものを確かめる。回が進むごとに、ここに名前が増える。
 // 型（Content・Part・LlmRequest・LlmResponse・RunCommand など）は実行時には残らないので、ここには出てこない。
-test('入口から出しているクラスと関数（第 36 回の時点）', () => {
+test('入口から出しているクラスと関数（第 37 回の時点）', () => {
   expect(Object.keys(miniAdk).sort()).toEqual([
     'A2AAgentExecutor',
     'A2AError',
+    'A2AMetadataKeys',
     'AF_FUNCTION_CALL_ID_PREFIX',
     'AGENT_CARD_PATH',
     'AGENT_TRANSFER_LLM_REQUEST_PROCESSOR',
@@ -151,7 +152,11 @@ test('入口から出しているクラスと関数（第 36 回の時点）', (
     'setLogLevel',
     'setLogger',
     'streamCommand',
+    'toA2AMessage',
+    'toA2APart',
     'toA2a',
+    'toAdkEvent',
+    'toGenAIPart',
     'toJsonSchema',
     'toLlmResponse',
     'toStreamResponse',

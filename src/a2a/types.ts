@@ -68,12 +68,31 @@ export interface AgentProvider {
 // ---- 第 36 回: やりとりの形（仕様の 6 章と 7.1）。頼む側が送るのは Message、受ける側が返すのは Task。
 // 本物では、これも @a2a-js/sdk の型。使う項目だけを書いた。
 
-/** 頼みや答えの、中身 1 つ。今あつかうのは文章だけ（ファイルとデータは第 37 回） */
+/** 自由なメモ。約束に無いことを、名前を付けて書いてよい欄（第 37 回） */
+export type Metadata = Record<string, unknown>;
+
+/** 頼みや答えの、中身 1 つ。種類（kind）は、文章・ファイル・データの 3 つだけ（仕様の 6.5。ファイルとデータは第 37 回から） */
+export type Part = TextPart | FilePart | DataPart;
+
 export interface TextPart {
   kind: 'text';
   text: string;
+  metadata?: Metadata;
 }
-export type Part = TextPart | { kind: 'file' | 'data' };
+
+/** ファイル。中身そのもの（bytes。base64 の文字）か、置き場所（uri）の、どちらか片方 */
+export interface FilePart {
+  kind: 'file';
+  file: { mimeType?: string } & ({ bytes: string } | { uri: string });
+  metadata?: Metadata;
+}
+
+/** 形のあるデータ。JSON のオブジェクトなら、何でも入る */
+export interface DataPart {
+  kind: 'data';
+  data: Record<string, unknown>;
+  metadata?: Metadata;
+}
 
 /** 発言 1 つ。user は頼む側、agent は受ける側 */
 export interface Message {
@@ -86,6 +105,7 @@ export interface Message {
   contextId?: string;
   /** 仕事の番号。止まっている仕事の続きを頼むときに付ける */
   taskId?: string;
+  metadata?: Metadata;
 }
 
 /** 仕事の、今の様子 */
@@ -110,6 +130,7 @@ export interface Task {
   status: TaskStatus;
   history?: Message[];
   artifacts?: Artifact[];
+  metadata?: Metadata;
 }
 
 /** 知らせ: 仕事の様子が変わった。final なら、これで終わり */
@@ -119,6 +140,7 @@ export interface TaskStatusUpdateEvent {
   contextId: string;
   status: TaskStatus;
   final: boolean;
+  metadata?: Metadata;
 }
 
 /** 知らせ: できたものが 1 つ増えた */
@@ -127,6 +149,11 @@ export interface TaskArtifactUpdateEvent {
   taskId: string;
   contextId: string;
   artifact: Artifact;
+  /** 前のひと切れに続けるか */
+  append?: boolean;
+  /** これが、最後のひと切れか */
+  lastChunk?: boolean;
+  metadata?: Metadata;
 }
 
 /** message/send に渡すもの（仕様の 7.1.1） */

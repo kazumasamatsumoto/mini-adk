@@ -269,4 +269,12 @@ export { DefaultRequestHandler, InMemoryTaskStore } from './a2a/server/default_r
 export type { AgentExecutor, ExecutionEventBus, RequestContext, TaskStore } from './a2a/server/default_request_handler.ts';
 export { JsonRpcTransportHandler } from './a2a/server/json_rpc_transport_handler.ts';
 export { A2AError } from './a2a/server/a2a_error.ts';
-export type { Artifact, JSONRPCResponse, Message, Part as A2APart, Task, TaskArtifactUpdateEvent, TaskStatus, TaskStatusUpdateEvent } from './a2a/types.ts';
+export type { Artifact, JSONRPCResponse, Message, Part as A2APart, DataPart, FilePart, TextPart, Task, TaskArtifactUpdateEvent, TaskStatus, TaskStatusUpdateEvent } from './a2a/types.ts';
+
+// 第 37 回: ADK の出来事・中身（Event・Part）と、A2A の発言・中身（Message・Part）を、行き来させる関数
+// 本物の入口が出しているのは toA2APart と toGenAIPart の 2 つだけ。出来事を直す toA2AMessage・toAdkEvent は、実行例とテストのために、ここから出す
+export { toA2APart, toGenAIPart } from './a2a/part_converter_utils.ts';
+export { toA2AMessage, toAdkEvent } from './a2a/event_converter_utils.ts';
+export { A2AMetadataKeys } from './a2a/metadata_converter_utils.ts';
+export type { SessionIds } from './a2a/metadata_converter_utils.ts';
+export type { TaskEvent } from './a2a/server/default_request_handler.ts';

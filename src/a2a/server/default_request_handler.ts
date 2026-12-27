@@ -22,9 +22,12 @@ export interface RequestContext {
   task?: Task;
 }
 
+/** 動かす係が出す知らせ。仕事を作らずに発言だけで答える道（Message）は、mini-adk には無い */
+export type TaskEvent = Exclude<A2AEvent, Message>;
+
 /** 知らせの出し口 */
 export interface ExecutionEventBus {
-  publish(event: A2AEvent): void;
+  publish(event: TaskEvent): void;
 }
 
 /** 動かす係の形。A2AAgentExecutor が、これに合わせる */
@@ -57,7 +60,7 @@ export class ResultManager {
     this.currentTask = task;
   }
 
-  processEvent(event: A2AEvent): void {
+  processEvent(event: TaskEvent): void {
     if (event.kind === 'task') {
       this.currentTask = event;
       return;
@@ -76,12 +79,21 @@ export class ResultManager {
 
 const TERMINAL_STATES: string[] = [TaskState.COMPLETED, TaskState.FAILED, TaskState.CANCELED, TaskState.REJECTED];
 
+/** 中身 1 つの形（ファイルとデータは第 37 回から）。ファイルは、中身そのものか、置き場所の、どちらか */
+const metadata = z.record(z.string(), z.unknown()).optional();
+const file = z.union([z.looseObject({ bytes: z.string() }), z.looseObject({ uri: z.string() })]);
+const part = z.discriminatedUnion('kind', [
+  z.looseObject({ kind: z.literal('text'), text: z.string(), metadata }),
+  z.looseObject({ kind: z.literal('file'), file, metadata }),
+  z.looseObject({ kind: z.literal('data'), data: z.record(z.string(), z.unknown()), metadata }),
+]);
+
 /** 要る項目がそろっているか。知らない項目は、そのまま通す */
 const messageSendParams = z.looseObject({
   message: z.looseObject({
     role: z.enum(['user', 'agent']),
     messageId: z.string().min(1),
-    parts: z.array(z.union([z.looseObject({ kind: z.literal('text'), text: z.string() }), z.looseObject({ kind: z.enum(['file', 'data']) })])).min(1),
+    parts: z.array(part).min(1),
     contextId: z.string().trim().min(1).optional(),
     taskId: z.string().min(1).optional(),
   }),

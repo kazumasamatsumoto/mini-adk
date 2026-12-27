@@ -18,11 +18,39 @@ export interface FunctionResponse {
   response?: Record<string, unknown>;
 }
 
-/** 発言の中身のかけら。文章（text）・関数呼び出し・関数の結果のどれか 1 つが入る */
+/** 第 37 回: ファイルの中身そのもの（base64 の文字） */
+export interface Blob {
+  data?: string;
+  mimeType?: string;
+}
+
+/** 第 37 回: ファイルの置き場所 */
+export interface FileData {
+  fileUri?: string;
+  mimeType?: string;
+}
+
+/** 第 37 回: モデルが書いた、動かしてほしいプログラム */
+export interface ExecutableCode {
+  code?: string;
+  language?: string;
+}
+
+/** 第 37 回: そのプログラムを動かした結果 */
+export interface CodeExecutionResult {
+  outcome?: string;
+  output?: string;
+}
+
+/** 発言の中身のかけら。文章（text）・関数呼び出し・関数の結果など、どれか 1 つが入る（ファイルとプログラムは第 37 回から） */
 export interface Part {
   text?: string;
   functionCall?: FunctionCall;
   functionResponse?: FunctionResponse;
+  inlineData?: Blob;
+  fileData?: FileData;
+  executableCode?: ExecutableCode;
+  codeExecutionResult?: CodeExecutionResult;
   /** 第 16 回: モデルの考えの途中（答えではない）なら true。AgentTool は、子の答えをまとめるときに外す */
   thought?: boolean;
 }
