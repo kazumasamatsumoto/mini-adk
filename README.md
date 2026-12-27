@@ -61,6 +61,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep37` | 第 37 回 やりとりの形を変換する | 中身を 1 つずつ行き来させる `toA2APart`・`toGenAIPart`（文章・考えの途中・ファイル・関数呼び出し・関数の結果・プログラムとその結果）・出来事を行き来させる `toA2AMessage`・`toAdkEvent`・メモの名前 `A2AMetadataKeys` と `getA2AEventMetadata`・`Part` の `inlineData` ほか 4 つ。第 36 回の `A2AAgentExecutor` が、これを使うようになり、**道具の呼び出しと結果も、返事待ちの中身も、相手に届く** |
 | `ep38` | 第 38 回 呼ぶ側を作る | 遠くのエージェントを、サブエージェントと同じ形（`BaseAgent`）で使う `RemoteA2AAgent`・まだ見せていない出来事を選ぶ `toMissingRemoteSessionParts` と `presentAsUserMessage`・人の返事を待っている仕事に届ける `getUserFunctionCallAt`・控えを付ける `A2ARemoteAgentRunProcessor`・名刺を取ってきて確かめる `resolveAgentCard`・送る係 `Client`（`fetch` だけ）・時間切れの `fetchWithTimeout`・出来事の `customMetadata` |
 | `ep39` | 第 39 回 2 つのエージェントをつないで動かす | 新しい部品は無し（`src/` は `ep38` と同じ）。頼む側と受ける側を、別々のプロセスで動かす実行例 `examples/ep39.ts`（プロセス A）・`examples/ep39_shop.ts`（プロセス B。A が起こす）と、流れた文字をそのまま控える中継 `startTap`・プロセスを起こす `startShop`（`examples/ep39_parts.ts`） |
+| `ep40` | 第 40 回 ライブ（概要） | 新しい部品は無し（`src/` は `ep39` と同じ）。ライブ（声や映像のやりとり。本物の `Runner.runLive`）は、読むだけで、作っていない。ふつうの質問と何が違うのか・作らない理由・もし作るなら足す所を、下の「第 40 回」に書いた |
 
 第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
@@ -1908,6 +1909,56 @@ const desk = new LlmAgent({ name: 'desk', model, subAgents: [shop] }); // 手元
 
 - 本物は、名刺に `streaming: true` と書くのが既定なので、ふつうは `message/stream` で送り、返事を少しずつ受け取ります。mini-adk は、`message/send` で、1 回にまとめて受け取ります。
 - `wire` は、間に中継（同じマシンの中）を 1 つ置いて、通った文字を控えます。名刺には、中継のポートを書かせます。名刺を取った所と違う宛先は、A が断るためです。
+
+### 第 40 回 ライブ（概要）（`ep40`）
+
+エージェントと声で話すのは、ふつうの質問と何が違うのか。
+
+**新しい部品は足していません（`src/` は `ep39` と同じ）。ライブは、作っていませんし、本物も動かしていません。** ここに書いてあるのは、本物のソース（v2.6.0・3e23741）を読んで分かることだけです。行の番号は、本物が `core/src`、mini-adk がこのタグの `src` のものです。
+
+ふつうの質問は、1 つ送って、返事が終わるまで受け取ります。ライブは、**つないだまま、送りながら、同時に受け取ります**。
+
+| | ふつうの質問（mini-adk にもある） | ライブ（本物だけ） |
+|---|---|---|
+| 入口 | `Runner.runAsync`（`runner/runner.ts` 391。mini-adk は 140） | `Runner.runLive`（1380） |
+| 渡すもの | 質問 1 つ（`newMessage`） | あとから足せる列（`LiveRequestQueue`） |
+| モデルの口 | `generateContentAsync`（依頼 1 つ → 返事） | `connect`（`models/base_llm.ts` 79）→ 接続（`BaseLlmConnection`） |
+| 動く係 | 1 つ。送ってから、受け取る | 2 つ。送る係 `runSendLoop` と、受け取る係 `runReceiveLoop` が同時に動く |
+| 終わり方 | 返事が終わったら | 列を閉じる・接続が切れる |
+| 声や映像のかたまり | — | 流すが、`Session` には残さない（`runner/runner.ts` 1214・1599） |
+
+呼ぶ順（本物）:
+
+1. `runner/runner.ts` の `runLive` 1380 → 1466 `runLiveWithPlugins` 1473 → 1504 `runLive`
+2. `agents/base_agent.ts` の `runLive` 409 → 430 `runLiveImpl`
+3. `agents/llm_agent.ts` の `runLiveImpl` 1769 → 1772 `runLiveFlow` 1802
+4. つなぐ: 1880 `llm.connect` → `models/google_llm.ts` 445 → 486 `live.connect` → 501 `GeminiLlmConnection`
+5. 送る係: 1947（`await` しない）→ `runSendLoop` 2082 → 2099 `liveRequestQueue.get` → 2127 `dispatchLiveRequest` 2149 → 2174 `connection.sendRealtime`
+6. 受け取る係: 1967 → `runReceiveLoop` 2201 → 2215 `connection.receive` → 2256 `postprocessLive` 2340 → 出来事を流す
+
+設定の `StreamingMode.BIDI` は、ライブの入口ではありません。本物の `createRunConfig` は、`BIDI` を断ります（`agents/run_config.ts` 336）。mini-adk も同じです（`src/agents/run_config.ts` 40）。
+
+本物の、今の版でできないこと（どれもソースに書いてあります）:
+
+- `ParallelAgent`・`LangGraphAgent`・`RemoteA2AAgent` の `runLiveImpl` は、投げるだけです。
+- `runLive` は、`Workflow` をじかに渡すと投げます（`runner/runner.ts` 1393）。
+- モデルの前後のコールバックと、モデルを呼ぶ回数の上限は、`callLlmAsync`（`agents/llm_agent.ts` 3125・3149・3220）の中にあり、`runLive` の道（`runLiveFlow`）には出てきません。道具の前後のコールバックは、渡しています（2457）。
+- 流しっぱなしの道具（`agents/active_streaming_tool.ts`）に、届いた声を分ける列（`stream`）は、型と、配る行（2121）と、受け取る行（`tools/function_tool.ts` 352）があります。`core/src` の中で、この列を作って渡す行はありません。本物の文書（`docs/guides/runners/index.md` の Limitations）にも、`runLive` は用意しない、と書いてあります。
+
+作らない理由:
+
+- つなぐ相手が、Gemini のライブの API です（`core/src` で `live.connect` を呼ぶのは、`models/google_llm.ts` 486 の 1 か所）。API キーなどの用意が要り、手元では動かして確かめられません。
+- 偽の接続を作れば、列と 2 つの係の形だけは真似できます（本物の `samples/flows/agent.ts` も、偽の接続で動く例です）。でも、相手が話し終わったか・割り込んだかを決めるのも、声を文字に直すのも、向こう側の仕事です。そこを確かめられないものを、「ライブを作った」とは言えません。
+
+もし作るなら、足す所:
+
+| 足すもの | mini-adk で、足す所 | 本物 |
+|---|---|---|
+| 送るものをためる列 `LiveRequestQueue` | 新しいファイル | `agents/live_request_queue.ts` 111 |
+| 入口 `runLive` | `src/runner/runner.ts`（`runAsync` 140 のとなり） | `runner/runner.ts` 1380 |
+| `runLive`・`runLiveImpl` | `src/agents/base_agent.ts` と、すべてのエージェント | `agents/base_agent.ts` 409・491 |
+| モデルの口 `connect` と、接続 `BaseLlmConnection` | `src/models/base_llm.ts`（`generateContentAsync` 26 のとなり） | `models/base_llm.ts` 79・`models/base_llm_connection.ts` 14 |
+| 送る係と、受け取る係 | `src/agents/llm_agent.ts` | `agents/llm_agent.ts` 2082・2201 |
 
 ## 使い方
 
