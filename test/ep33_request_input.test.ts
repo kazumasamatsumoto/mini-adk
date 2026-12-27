@@ -28,7 +28,7 @@ import { resolvedInterruptResponses, unwrapResponse } from '../src/workflow/util
 // 本物は adk-js/core/src/workflow/request_input.ts・utils/hitl_utils.ts・utils/rehydration_utils.ts（返事を読む所）・workflow.ts（475〜503 行）・
 // run_node_as_invocation.ts・runner/runner.ts（465〜492・1162〜1171 行）。
 // 確かめる中身は、本物のテスト core/test/workflow/hitl_test.ts・hitl_flow_test.ts・resume_test.ts・rehydration_scope_test.ts・run_node_as_invocation_test.ts の
-// 同じ場合に合わせた（認証・dynamicEntry・終わったノードを飛ばす所・ただの文章での返事は、まだ無い）。
+// 同じ場合に合わせた（認証・dynamicEntry・ただの文章での返事は、まだ無い。終わったノードを飛ばす所は、第 34 回のテストで確かめる）。
 
 const text = (t: string): Content => ({ role: 'user', parts: [{ text: t }] });
 const reply = (...parts: Part[]): Content => ({ role: 'user', parts });
@@ -232,13 +232,13 @@ describe('返事で進む', () => {
     }
   });
 
-  test('まだ無い所: 前のノードは、続きで START からもう 1 回動く。入力は、はじめの質問（本物は、前の出力を使って飛ばす。第 34 回）', async () => {
+  test('前のノードは、続きでは、もう動かない（第 34 回から。第 33 回の時点では、START からもう 1 回動いていた）', async () => {
     const inputs: unknown[] = [];
     const quote = node((_ctx, q) => (inputs.push(q), 1), { name: 'quote' });
     const { send } = await chat([['START', quote, node(() => new RequestInput({ interruptId: 'i1' }), { name: 'ask' })]]);
     await send(text('椅子'));
     await send(reply(createRequestInputResponse('i1', { result: 'ok' })));
-    expect(inputs).toEqual(['椅子', '椅子']);
+    expect(inputs).toEqual(['椅子']);
   });
 
   test('rerunOnResume なら、中身がもう 1 回動き、ctx.resumeInputs から返事を読む', async () => {

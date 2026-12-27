@@ -10,17 +10,23 @@
 //
 // 第 33 回: 人の返事（resumeInputs）を、子に渡す（本物の 194 行）。
 //
-// 本物との違い: やり直し（retryConfig。第 34 回）・ノードの前後のプラグイン・子の出力を親の出力にする useAsOutput・
-// 会話の範囲（isolationScope）・実行の記録（telemetry）・続きから動かすときのための入力の控え（第 34 回）は、まだ無い。
+// 第 34 回: 失敗したノードを、その場でやり直す（本物の 238〜286 行）。待ちに入ったノードの入力を、出来事に控える（443〜450・563〜587 行）。
+// どの出来事にも、何回目の実行かまで入れた道（runPath）を書く。
+//
+// 本物との違い: ノードの前後のプラグイン・子の出力を親の出力にする useAsOutput・
+// 会話の範囲（isolationScope）・実行の記録（telemetry）は無い。
+// 本物は、ctx.runNode の子が失敗しても、親はやり直さない（DynamicNodeFailError。269〜271 行）。mini-adk では、親に retryConfig があれば、親ごとやり直す。
 import { InvocationContext } from '../agents/invocation_context.ts';
+import { createEvent } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
 import type { BaseNode } from './base_node.ts';
 import { createSubBranch } from './branch_path.ts';
-import { InvocationAbortedError, NodeReportedError, NodeTimeoutError } from './errors.ts';
+import { InvocationAbortedError, NodeReportedError, NodeTimeoutError, isInvocationAbortedError } from './errors.ts';
 import { NodeContext } from './node_context.ts';
 import { createNodeState } from './node_state.ts';
 import type { NodeState } from './node_state.ts';
 import { NodeStatus } from './node_status.ts';
+import { getRetryDelaySeconds, shouldRetryNode } from './utils/retry_utils.ts';
 
 /** ctx.runNode に渡せる設定（本物の 32〜60 行のうち、5 つ） */
 export interface RunNodeOptions {
@@ -73,14 +79,59 @@ export async function executeChildNode(params: ExecuteChildNodeParams): Promise<
     channel: parent.channel,
     nodePath,
     runId,
+    runPath: parent.childRunPath(nodeName, options.runId),
     resumeInputs: params.resumeInputs ?? parent.resumeInputs,
   });
   const nodeState = params.nodeState ?? createNodeState({ status: NodeStatus.RUNNING, input, runId });
-  child.attemptCount = nodeState.attemptCount;
 
-  await runOnce({ node, child, input, nodeName });
-  failIfNodeReportedError(child, nodeName);
+  let inputRecorded = false;
+  let succeeded = false;
+  while (!succeeded) {
+    resetState(child);
+    child.attemptCount = nodeState.attemptCount;
+    try {
+      inputRecorded = await runOnce({ node, child, input, nodeName });
+      failIfNodeReportedError(child, nodeName);
+      succeeded = true;
+    } catch (err) {
+      // 外から止められたのなら、やり直さない
+      if (isInvocationAbortedError(err)) {
+        throw err;
+      }
+      const retryConfig = node.preparedRetryConfig;
+      if (!retryConfig || !shouldRetryNode({ error: err, retryConfig, nodeState })) {
+        throw err;
+      }
+      const delaySeconds = getRetryDelaySeconds({ retryConfig, nodeState });
+      nodeState.attemptCount += 1;
+      await delay(delaySeconds * 1000, abortSignal);
+    }
+  }
+
+  // いちばん外のノード（Runner に渡された Workflow）の控えは、読む人がいないので、書かない。本物は書く
+  if (!inputRecorded && child.interruptIds.length > 0 && parent.nodePath) {
+    recordInputForResume(child, nodeName, input);
+  }
   return child;
+}
+
+/** 第 34 回: 前の挑戦が箱に残したものを消す。もう流した出来事は、取り消せない（本物の 356〜364 行） */
+function resetState(child: NodeContext): void {
+  child.output = undefined;
+  child.route = undefined;
+  child.interruptIds = [];
+  child.reportedError = undefined;
+  for (const key of Object.keys(child.actions.stateDelta)) {
+    delete child.actions.stateDelta[key];
+  }
+}
+
+/** 第 34 回: 自分では頼みを出さず、中の子が待っているノードの、入力の控え。中身の無い出来事に載せる（本物の 571〜587 行） */
+function recordInputForResume(child: NodeContext, nodeName: string, input: unknown): void {
+  const event = createEvent({ longRunningToolIds: [...child.interruptIds] });
+  event.actions.agentState = { input };
+  enrichEvent(event, child, nodeName);
+  child.channel.push(event);
 }
 
 /** エラーの出来事を出して、何も残さなかったら、投げたのと同じにする。何か残したら、立ち直ったと見なす（本物の 326〜339 行） */
@@ -99,8 +150,9 @@ interface RunOnceParams {
   nodeName: string;
 }
 
-/** ノードの run を、終わりまで 1 回回す */
-async function runOnce({ node, child, input, nodeName }: RunOnceParams): Promise<void> {
+/** ノードの run を、終わりまで 1 回回す。待ちに入った出来事に、入力の控えを載せたかを返す */
+async function runOnce({ node, child, input, nodeName }: RunOnceParams): Promise<boolean> {
+  let inputRecorded = false;
   const consume = async (event: Event): Promise<void> => {
     enrichEvent(event, child, nodeName);
     if (event.output !== undefined) {
@@ -116,6 +168,11 @@ async function runOnce({ node, child, input, nodeName }: RunOnceParams): Promise
       if (!child.interruptIds.includes(id)) {
         child.interruptIds.push(id);
       }
+    }
+    if (event.longRunningToolIds?.length) {
+      // 第 34 回: 続きで、もう 1 回動かすときのために、入力を控えておく
+      event.actions.agentState = { ...event.actions.agentState, input };
+      inputRecorded = true;
     }
     if (event.partial) {
       child.channel.push(event);
@@ -135,7 +192,7 @@ async function runOnce({ node, child, input, nodeName }: RunOnceParams): Promise
     } finally {
       child.abortSignal = undefined;
     }
-    return;
+    return inputRecorded;
   }
 
   // 時間の決まりがあれば、1 歩ずつ、時計と競争させる（本物の 501〜552 行）
@@ -182,14 +239,34 @@ async function runOnce({ node, child, input, nodeName }: RunOnceParams): Promise
     // ノードの finally を動かす。待たない（止まらないノードに、付き合わないため）
     void Promise.resolve(iterator.return?.(undefined)).catch(() => {});
   }
+  return inputRecorded;
 }
 
 /** 誰の・どの実行の出来事かを埋める。道（path）だけは、ノードに書かせず、いつも本当のものにする（本物の 605〜629 行） */
 function enrichEvent(event: Event, child: NodeContext, nodeName: string): void {
   event.author ||= nodeName;
   event.invocationId ||= child.invocationId;
-  event.nodeInfo = { ...event.nodeInfo, path: child.nodePath };
+  event.nodeInfo = { ...event.nodeInfo, path: child.nodePath, runPath: child.runPath };
   if (child.branch !== undefined && event.branch === undefined) {
     event.branch = child.branch;
   }
+}
+
+/** 第 34 回: 待つ。待っている間に止められたら、そこで投げる（本物の 636〜652 行） */
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new InvocationAbortedError('Invocation aborted during retry.'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal?.aborted) {
+      onAbort();
+    } else {
+      signal?.addEventListener('abort', onAbort, { once: true });
+    }
+  });
 }

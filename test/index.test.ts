@@ -130,6 +130,7 @@ test('入口から出しているクラスと関数（第 33 回の時点）', (
     'parseClaudeStreamLine',
     'populateClientFunctionCallId',
     'publicState',
+    'reconstructNodeRuns',
     'registerTool',
     'registerToolDeclaration',
     'requireAgent',

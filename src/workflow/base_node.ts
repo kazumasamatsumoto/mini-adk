@@ -10,7 +10,9 @@
 //
 // 第 33 回: 人への頼み（RequestInput）を出来事に直す所（172〜176 行）と、返事が来たときの動き方 rerunOnResume（48・118 行）を足した。
 //
-// 本物との違い: 本物は、やり直し（retryConfig）なども持つ。使う回で足す。形に書けるのは、本物は Zod の v3・v4 と genai の Schema、mini-adk は Zod の v4 だけ。
+// 第 34 回: やり直しの設定 retryConfig（57・95〜101・120〜123 行）を足した。使うのは、ノードを動かす係（node_runner.ts）。
+//
+// 本物との違い: 出力が出るまで待つ waitForOutput・書いてよい状態の決まり stateSchema・会話の範囲 isolationScope は無い。形に書けるのは、本物は Zod の v3・v4 と genai の Schema、mini-adk は Zod の v4 だけ。
 import type { z } from 'zod';
 import { createEvent, isEvent } from '../events/event.ts';
 import type { Event } from '../events/event.ts';
@@ -19,12 +21,14 @@ import { NodeSchemaValidationError } from './errors.ts';
 import type { Edge } from './graph.ts';
 import type { NodeContext } from './node_context.ts';
 import { isRequestInput } from './request_input.ts';
+import { prepareRetryConfig } from './retry_config.ts';
+import type { PreparedRetryConfig, RetryConfig } from './retry_config.ts';
 import { createRequestInputEvent } from './utils/hitl_utils.ts';
 
 /** ノードに付ける目印。どのファイルから読み込んだものでも、同じ記号で見分けられる（本物の 30 行） */
 const BASE_NODE_SIGNATURE_SYMBOL = Symbol.for('google.adk.workflow.baseNode');
 
-/** BaseNode を作るときに渡すもの（本物の 37〜77 行のうち、6 つ） */
+/** BaseNode を作るときに渡すもの（本物の 37〜77 行のうち、7 つ） */
 export interface BaseNodeConfig {
   /** 名前。1 つのグラフの中で、重ならないこと */
   name: string;
@@ -38,6 +42,8 @@ export interface BaseNodeConfig {
   outputSchema?: z.ZodType;
   /** 第 33 回: 人の返事が来たとき、中身をもう 1 回動かすか。省けば false で、返事がそのまま、このノードの出力になる */
   rerunOnResume?: boolean;
+  /** 第 34 回: 失敗したときの、やり直しの決まり。省けば、やり直さない */
+  retryConfig?: RetryConfig;
 }
 
 export abstract class BaseNode<TInput = unknown, TOutput = unknown> {
@@ -48,6 +54,9 @@ export abstract class BaseNode<TInput = unknown, TOutput = unknown> {
   readonly inputSchema?: z.ZodType;
   readonly outputSchema?: z.ZodType;
   readonly rerunOnResume: boolean;
+  readonly retryConfig?: RetryConfig;
+  /** 第 34 回: retryConfig の、エラーのクラスを名前に直したもの。動かす係が読むのは、こちら */
+  readonly preparedRetryConfig?: PreparedRetryConfig;
 
   constructor(config: BaseNodeConfig) {
     if (!config.name || typeof config.name !== 'string' || config.name.trim().length === 0) {
@@ -59,6 +68,8 @@ export abstract class BaseNode<TInput = unknown, TOutput = unknown> {
     this.inputSchema = config.inputSchema;
     this.outputSchema = config.outputSchema;
     this.rerunOnResume = config.rerunOnResume ?? false;
+    this.retryConfig = config.retryConfig;
+    this.preparedRetryConfig = config.retryConfig ? prepareRetryConfig(config.retryConfig) : undefined;
   }
 
   /** 第 32 回: 前のノードが全部終わるまで、動かさないでほしいか。JoinNode だけが true にする。読むのは Workflow */

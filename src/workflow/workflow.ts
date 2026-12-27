@@ -11,8 +11,11 @@
 // 第 33 回: 人の返事で、続きを動かす。始める前に、Session の出来事から返事を読み（applyResumeInputs。306〜317 行）、
 // 聞いたノードの番が来たら、動かさずに、返事をそのノードの出力にする（startNodeTask の中。475〜503 行）。
 //
+// 第 34 回: 始める前に、出来事からノードごとの控えを組み立て直す（rehydrate。235〜249 行）。
+// ノードの番が来たら、まず控えを見る。結果が残っていれば、動かさずに、それを使う（startNodeTask の中。458〜473 行）。
+// 失敗のやり直しは、ここではなく、ノードを動かす係（node_runner.ts）がする。
+//
 // 本物との違い:
-//   - もう終わったノードも、続きのたびに START から、もう 1 回動く。本物は、前の出力を使って飛ばす（458〜473 行）。第 34 回で足す
 //   - 1 つの実行の範囲は、実行の id で決める。本物は、番ごとに id を新しくし、「待ちで終わった番」をつなげて決める（eventsForCurrentRun）
 //   - グラフの代わりに関数で書く dynamicEntry と、出力が出るまで待つ waitForOutput は無い
 //   - 失敗を出来事にして流す所（reportNodeError）は無い。投げるだけ
@@ -30,8 +33,8 @@ import { createNodeState } from './node_state.ts';
 import type { NodeState } from './node_state.ts';
 import { NodeStatus } from './node_status.ts';
 import type { Trigger } from './trigger.ts';
-import { answeredInterruptsByNode, resolvedInterruptResponses } from './utils/rehydration_utils.ts';
-import type { AnsweredInterrupt } from './utils/rehydration_utils.ts';
+import { isFastForwardable, makeFastForwardResult, reconstructNodeRuns, resolvedInterruptResponses } from './utils/rehydration_utils.ts';
+import type { RehydratedNode } from './utils/rehydration_utils.ts';
 
 const WORKFLOW_SIGNATURE_SYMBOL = Symbol.for('google.adk.workflow.workflow');
 
@@ -56,8 +59,8 @@ class LoopState {
   /** ノードの名前 → 動いている最中の約束 */
   readonly pending = new Map<string, Promise<CompletedTask>>();
   readonly interruptIds = new Set<string>();
-  /** 第 33 回: ノードの名前 → 返事の来た頼みの列。番が来るたびに、前から 1 つ使う */
-  answered = new Map<string, AnsweredInterrupt[]>();
+  /** 第 34 回: 名前@何回目 → 前の番の出来事から組み立て直した控え */
+  rehydrated = new Map<string, RehydratedNode>();
   /** 1 つが失敗したとき、ほかを止める合図 */
   abortSignal?: AbortSignal;
 }
@@ -94,7 +97,7 @@ export class Workflow extends BaseNode {
     try {
       const loop = new LoopState();
       loop.abortSignal = abort.controller.signal;
-      this.applyResumeInputs(loop, ctx);
+      this.rehydrate(loop, ctx);
       this.seedStartTriggers(loop, nodeInput);
       await this.runLoop(loop, ctx, abort.controller);
       this.finalize(loop, ctx);
@@ -105,14 +108,18 @@ export class Workflow extends BaseNode {
 
   // --- 始める ---
 
-  /** 第 33 回: この実行に届いた返事を読み、箱に入れる。どのノードの頼みへの返事かも、控える */
-  private applyResumeInputs(loop: LoopState, ctx: NodeContext): void {
+  /** 第 34 回: この実行の、これまでの出来事を読み、ノードごとの控えと、届いた返事を手元に戻す。はじめての番なら、どちらも空 */
+  private rehydrate(loop: LoopState, ctx: NodeContext): void {
     const runEvents = ctx.invocationContext.getEvents({ currentInvocation: true });
-    const resolved = resolvedInterruptResponses(runEvents);
-    for (const [interruptId, response] of resolved) {
+    loop.rehydrated = reconstructNodeRuns(runEvents, ctx.runPath);
+    this.applyResumeInputs(ctx, runEvents);
+  }
+
+  /** 第 33 回: 届いた返事を、箱に入れる */
+  private applyResumeInputs(ctx: NodeContext, runEvents: readonly Event[]): void {
+    for (const [interruptId, response] of resolvedInterruptResponses(runEvents)) {
       defineStateProperty(ctx.resumeInputs, interruptId, response);
     }
-    loop.answered = answeredInterruptsByNode(runEvents, ctx.nodePath, resolved);
   }
 
   private seedStartTriggers(loop: LoopState, nodeInput: unknown): void {
@@ -174,38 +181,41 @@ export class Workflow extends BaseNode {
     nodeName: string,
     trigger: Trigger,
   ): void {
+    const node = this.getStaticNode(nodeName);
     const runCounter = (loop.nodes.get(nodeName)?.runCounter ?? 0) + 1;
     const runId = String(runCounter);
-    const nodeState = createNodeState({
-      status: NodeStatus.RUNNING,
-      input: trigger.input,
-      runCounter,
-      runId,
-    });
+    const prior = loop.rehydrated.get(`${nodeName}@${runId}`);
+    // 待っていたノードをもう 1 回動かすなら、入力は、そのとき控えたもの
+    const input = prior?.input ?? trigger.input;
+    const nodeState = createNodeState({ status: NodeStatus.RUNNING, input, runCounter, runId });
     loop.nodes.set(nodeName, nodeState);
-    const node = this.getStaticNode(nodeName);
+
+    // 第 34 回: もう終わっている。動かさずに、控えの結果を使う
+    if (prior && isFastForwardable(prior)) {
+      loop.pending.set(nodeName, Promise.resolve({ name: nodeName, childCtx: makeFastForwardResult(ctx, prior) }));
+      return;
+    }
 
     // 第 33 回: 聞いたノードに、返事が来ている。中身は動かさず、返事を出力にして、終わったことにする
-    const answered = loop.answered.get(nodeName)?.shift();
-    if (answered && !node.rerunOnResume) {
-      const values = answered.interruptIds.map((id) => ctx.resumeInputs[id]);
-      const childCtx: NodeResult = {
-        output: values.length === 1 ? values[0] : values,
-        branch: answered.branch ?? ctx.branch,
-        interruptIds: [],
-      };
-      loop.pending.set(nodeName, Promise.resolve({ name: nodeName, childCtx }));
-      return;
+    const waited = prior !== undefined && prior.interruptIds.size > 0;
+    if (waited && !node.rerunOnResume) {
+      const values = [...prior.interruptIds].map((id) => ctx.resumeInputs[id]);
+      if (values.every((value) => value !== undefined)) {
+        const output = values.length === 1 ? values[0] : values;
+        const childCtx: NodeResult = { output, branch: prior.branch ?? ctx.branch, interruptIds: [] };
+        loop.pending.set(nodeName, Promise.resolve({ name: nodeName, childCtx }));
+        return;
+      }
     }
 
     const task: Promise<CompletedTask> = executeChildNode({
       parent: ctx,
       node,
-      input: trigger.input,
+      input,
       abortSignal: loop.abortSignal,
       nodeState,
-      // 2 回目からは、返事を渡さない。同じ返事を、もう 1 回使わないように（本物の 523〜527 行）
-      resumeInputs: runCounter > 1 ? {} : undefined,
+      // 輪で戻ってきて、新しく始めるときは、返事を渡さない。同じ返事を、もう 1 回使わないように（本物の 523〜527 行）
+      resumeInputs: runCounter > 1 && !waited ? {} : undefined,
       options: { runId, useSubBranch: trigger.useSubBranch, overrideBranch: trigger.branch },
     }).then(
       (childCtx) => ({ name: nodeName, childCtx }),

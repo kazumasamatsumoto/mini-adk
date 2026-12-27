@@ -9,6 +9,7 @@ import type { BaseNode } from '../base_node.ts';
 import type { BaseNodeConfig } from '../base_node.ts';
 import type { NodeLike } from '../graph.ts';
 import { NODE_BUILDERS, PARALLEL_WORKER_FACTORY } from '../node_builders.ts';
+import { prepareRetryConfig } from '../retry_config.ts';
 
 /** 第 31 回: ノードに直すときに、付けられる設定 */
 export type BuildNodeOptions = Partial<BaseNodeConfig> & {
@@ -76,5 +77,7 @@ function cloneWithOverrides(node: BaseNode, options: Partial<BaseNodeConfig>): B
       throw new Error('Node name must be a non-empty string.');
     }
   }
-  return Object.assign(Object.create(Object.getPrototypeOf(node)), node, overrides) as BaseNode;
+  // 第 34 回: 作るときに 1 回だけ直したものも、合わせて直す（本物の 249〜255 行）
+  const prepared = options.retryConfig ? { preparedRetryConfig: prepareRetryConfig(options.retryConfig) } : {};
+  return Object.assign(Object.create(Object.getPrototypeOf(node)), node, overrides, prepared) as BaseNode;
 }

@@ -22,6 +22,8 @@ export type Route = RouteKey | RouteKey[];
 /** 第 30 回: どのノードが出した出来事か。path は「親.子」の形の道 */
 export interface NodeInfo {
   path?: string;
+  /** 第 34 回: 何回目の実行かまで入れた道（親@1.子@2 の形）。続きから動かすとき、どの回の結果かを、これで見分ける */
+  runPath?: string;
   /** 第 31 回: 出力は、出来事の文章と同じもの（エージェントの答え）。見せる側が、同じことを 2 回書かないための印 */
   messageAsOutput?: boolean;
 }

@@ -241,3 +241,9 @@ export type { RequestInputParams } from './workflow/request_input.ts';
 export { REQUEST_INPUT_FUNCTION_CALL_NAME, createRequestInputResponse, getRequestInputInterruptIds, hasRequestInputFunctionCall } from './workflow/utils/hitl_utils.ts';
 export type { NodeResult } from './workflow/node_context.ts';
 export type { RunnableRoot } from './workflow/run_node_as_invocation.ts';
+
+// 第 34 回: 止まった所から戻す。続きの番では、終わったノードを動かさず、会話に残った結果を使う。失敗したノードをやり直す決まり RetryConfig（ノードの retryConfig に書く）
+// 本物の入口は、reconstructNodeRuns を出していない。組み立て直した控えを実行例で見せるために、ここから出す
+export type { ErrorClass, RetryConfig } from './workflow/retry_config.ts';
+export { reconstructNodeRuns } from './workflow/utils/rehydration_utils.ts';
+export type { RehydratedNode } from './workflow/utils/rehydration_utils.ts';

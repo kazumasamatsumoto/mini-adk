@@ -7,8 +7,10 @@
 //
 // 第 31 回: runNode に、関数とエージェントもそのまま渡せるようにした。エージェントに渡す箱を返す getInvocationContext（252〜254 行）も足した。
 // 第 33 回: 人の返事を読む所 resumeInputs（192〜194 行）と、ノードが残したものだけの形 NodeResult（63〜76 行）を足した。
+// 第 34 回: 何回目の実行かまで入れた道 runPath を足した。
 //
-// 本物との違い: runNode に、道具（BaseTool）は渡せない。
+// 本物との違い: runPath は、本物には無い。本物は、ctx.runNode で動かした子だけ、道（nodePath）そのものに番号を入れる。
+// runNode に、道具（BaseTool）は渡せない。
 // 番号を振り、続きから動かすときに前の結果を使う係（scheduler）・認証・
 // 書いてよい状態の決まり（stateSchema）・出来事をじかに流す emit は、まだ無い。
 import type { InvocationContext } from '../agents/invocation_context.ts';
@@ -31,6 +33,8 @@ export interface NodeContextOptions {
   nodePath: string;
   /** 何回目の実行か */
   runId: string;
+  /** 第 34 回: 何回目の実行かまで入れた道（親@1.子@2 の形）。省けば空の文字列 */
+  runPath?: string;
   /** 第 33 回: 人の返事。頼みの id → 返事 */
   resumeInputs?: Record<string, unknown>;
 }
@@ -48,6 +52,7 @@ export class NodeContext {
   readonly channel: AsyncQueue<Event>;
   readonly nodePath: string;
   readonly runId: string;
+  readonly runPath: string;
   readonly actions: EventActions = createEventActions();
   /** 第 33 回: 人の返事。頼みの id で引く。まだなら undefined（'toString' のような名前を引いても、何も出ない入れ物） */
   readonly resumeInputs: Record<string, unknown>;
@@ -66,12 +71,15 @@ export class NodeContext {
   attemptCount = 1;
 
   private readonly _state: State;
+  /** 第 34 回: 子の名前 → この箱から、何回動かしたか */
+  private readonly childRuns = new Map<string, number>();
 
   constructor(opts: NodeContextOptions) {
     this.invocationContext = opts.invocationContext;
     this.channel = opts.channel;
     this.nodePath = opts.nodePath;
     this.runId = opts.runId;
+    this.runPath = opts.runPath ?? '';
     this.resumeInputs = Object.assign(Object.create(null), opts.resumeInputs);
     this._state = new State(opts.invocationContext.session.state, this.actions.stateDelta);
   }
@@ -91,6 +99,14 @@ export class NodeContext {
 
   get session(): Session {
     return this.invocationContext.session;
+  }
+
+  /** 第 34 回: この箱から動かす子の、番号を入れた道。番号が決まっていなければ、呼んだ順に 1 から振る */
+  childRunPath(nodeName: string, runId?: string): string {
+    const count = (this.childRuns.get(nodeName) ?? 0) + 1;
+    this.childRuns.set(nodeName, count);
+    const own = `${nodeName}@${runId ?? count}`;
+    return this.runPath ? `${this.runPath}.${own}` : own;
   }
 
   /** 第 31 回: エージェントに渡す、1 回の実行の箱。ノードが見ているものを、エージェントが見るものに直す所は、ここだけ */
