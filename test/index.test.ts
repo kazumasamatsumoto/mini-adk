@@ -3,12 +3,13 @@ import * as miniAdk from '../src/index.ts';
 
 // 入口（src/index.ts）から出しているものを確かめる。回が進むごとに、ここに名前が増える。
 // 型（Content・Part・LlmRequest・LlmResponse・RunCommand など）は実行時には残らないので、ここには出てこない。
-test('入口から出しているクラスと関数（第 29 回の時点）', () => {
+test('入口から出しているクラスと関数（第 30 回の時点）', () => {
   expect(Object.keys(miniAdk).sort()).toEqual([
     'AF_FUNCTION_CALL_ID_PREFIX',
     'AGENT_TRANSFER_LLM_REQUEST_PROCESSOR',
     'AgentTool',
     'AgentTransferLlmRequestProcessor',
+    'AsyncQueue',
     'BaseAgent',
     'BaseLlm',
     'BaseNode',
@@ -30,6 +31,7 @@ test('入口から出しているクラスと関数（第 29 回の時点）', (
     'INTERNAL_STATE_PREFIX',
     'InMemoryRunner',
     'InMemorySessionService',
+    'InvocationAbortedError',
     'InvocationContext',
     'LlmAgent',
     'LlmCallsLimitExceededError',
@@ -37,6 +39,10 @@ test('入口から出しているクラスと関数（第 29 回の時点）', (
     'LoggingPlugin',
     'LongRunningFunctionTool',
     'LoopAgent',
+    'NodeContext',
+    'NodeReportedError',
+    'NodeStatus',
+    'NodeTimeoutError',
     'ParallelAgent',
     'PauseTracker',
     'PluginManager',
@@ -69,12 +75,14 @@ test('入口から出しているクラスと関数（第 29 回の時点）', (
     'createGraphFromEdgeItems',
     'createLoopAgentState',
     'createNewEventId',
+    'createNodeState',
     'createResumabilityConfig',
     'createRunConfig',
     'createSequentialAgentState',
     'createSession',
     'determineAgentForResumption',
     'execCommand',
+    'executeChildNode',
     'findEventByFunctionCallId',
     'findMatchingFunctionCall',
     'generateClientFunctionCallId',
@@ -92,6 +100,7 @@ test('入口から出しているクラスと関数（第 29 回の時点）', (
     'isBasePlugin',
     'isDefaultEventActions',
     'isEmptyContentPart',
+    'isEvent',
     'isFinalResponse',
     'isInternalStateKey',
     'isLlmAgent',

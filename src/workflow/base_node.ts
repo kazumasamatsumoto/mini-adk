@@ -1,29 +1,35 @@
 // 第 29 回: ワークフローのノードの土台 BaseNode。ノードは、流れの中の「1 つの仕事」。名前と、中身（runImpl）を持つ。
 // 本物では adk-js/core/src/workflow/base_node.ts の abstract class BaseNode（87〜248 行）・isBaseNode（256〜263 行）・START（281〜289 行）。
+// 第 30 回: 中身を回して、出したものを出来事に直す run（166〜182 行）・toEvent（228〜247 行）・toContent（298〜312 行）と、
+// 時間の決まり timeout（60 行）を足した。run を呼ぶのは、ノードを動かす係（node_runner.ts）。
 //
-// この回で使うのは、名前と目印だけ。ノードを動かす係（NodeRunner）と、ノードに渡す箱（NodeContext）は、まだ無い（第 30 回）。
-// だから、中身（runImpl）は「書く場所」だけを決めてあり、呼ぶ所はどこにも無い。
-//
-// 本物との違い: 本物は、やり直し（retryConfig）・時間切れ（timeout）・入力と出力の形（inputSchema・outputSchema）・
-// 続きから動かすときの設定（rerunOnResume）なども持ち、中身を回して出来事に直す run（166〜182 行）もある。使う回で足す。
+// 本物との違い: 本物は、やり直し（retryConfig）・入力と出力の形（inputSchema・outputSchema）・
+// 続きから動かすときの設定（rerunOnResume）なども持ち、人への頼み（RequestInput）も出来事に直す。使う回で足す。
 // 本物では、BaseAgent も BaseNode を継ぐ（agents/base_agent.ts 99〜101 行）。mini-adk のエージェントは、まだノードではない（第 31 回）。
+import { createEvent, isEvent } from '../events/event.ts';
+import type { Event } from '../events/event.ts';
+import type { Content } from '../genai_types.ts';
 import type { Edge } from './graph.ts';
+import type { NodeContext } from './node_context.ts';
 
 /** ノードに付ける目印。どのファイルから読み込んだものでも、同じ記号で見分けられる（本物の 30 行） */
 const BASE_NODE_SIGNATURE_SYMBOL = Symbol.for('google.adk.workflow.baseNode');
 
-/** BaseNode を作るときに渡すもの（本物の 37〜77 行のうち、2 つ） */
+/** BaseNode を作るときに渡すもの（本物の 37〜77 行のうち、3 つ） */
 export interface BaseNodeConfig {
   /** 名前。1 つのグラフの中で、重ならないこと */
   name: string;
   /** 何をするノードか */
   description?: string;
+  /** 第 30 回: 終わるまでに使ってよい時間（秒）。省けば、決まりなし */
+  timeout?: number;
 }
 
 export abstract class BaseNode<TInput = unknown, TOutput = unknown> {
   readonly [BASE_NODE_SIGNATURE_SYMBOL] = true;
   readonly name: string;
   readonly description: string;
+  readonly timeout?: number;
 
   constructor(config: BaseNodeConfig) {
     if (!config.name || typeof config.name !== 'string' || config.name.trim().length === 0) {
@@ -31,13 +37,41 @@ export abstract class BaseNode<TInput = unknown, TOutput = unknown> {
     }
     this.name = config.name.trim();
     this.description = config.description ?? '';
+    this.timeout = config.timeout;
   }
 
   /** グラフを確かめるときに、このノードから出ていく辺を渡して呼ぶ。つなぎ方に決まりのあるノードが上書きして、投げる */
   validateOutgoingEdges(_edges: readonly Edge[]): void {}
 
-  /** ノードの中身。継いだクラスが書く。ctx は、本物では NodeContext（第 30 回で作る） */
-  protected abstract runImpl(ctx: unknown, input: TInput): AsyncGenerator<TOutput | unknown, void, void>;
+  /** ノードの中身。継いだクラスが書く。値を yield すれば出力に、createEvent で作った出来事を yield すれば、そのまま流れる */
+  protected abstract runImpl(ctx: NodeContext, input: TInput): AsyncGenerator<Event | TOutput | unknown, void, void>;
+
+  /** 第 30 回: 中身を回し、出したものを 1 つずつ出来事に直す。動かす係（node_runner.ts）が呼ぶ */
+  async *run(ctx: NodeContext, input: TInput): AsyncGenerator<Event, void, void> {
+    for await (const item of this.runImpl(ctx, input)) {
+      const event = this.toEvent(ctx, item);
+      if (event) {
+        yield event;
+      }
+    }
+  }
+
+  /** 第 30 回: 出したもの 1 つを、出来事に直す。null と undefined は飛ばす */
+  protected toEvent(ctx: NodeContext, data: unknown): Event | null {
+    if (data === null || data === undefined) {
+      return null;
+    }
+    if (isEvent(data)) {
+      return data;
+    }
+    return createEvent({
+      author: this.name,
+      invocationId: ctx.invocationId,
+      branch: ctx.branch,
+      content: toContent(data),
+      output: data,
+    });
+  }
 }
 
 /** ノードか */
@@ -60,3 +94,15 @@ class StartNode extends BaseNode {
 
 /** グラフの入口。辺の列には、文字の 'START' と書く */
 export const START: BaseNode = new StartNode({ name: '__START__' });
+
+/** 第 30 回: 値を、画面に見せるための Content に直す。本物は Part やその列も見分ける。mini-adk は、文字・Content・それ以外（JSON の文字にする） */
+export function toContent(val: unknown): Content | undefined {
+  if (val === null || val === undefined) {
+    return undefined;
+  }
+  if (typeof val === 'object' && 'parts' in val && Array.isArray(val.parts)) {
+    return val as Content;
+  }
+  const text = typeof val === 'string' ? val : (JSON.stringify(val) ?? String(val));
+  return { role: 'model', parts: [{ text }] };
+}

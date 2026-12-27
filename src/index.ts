@@ -204,3 +204,17 @@ export { BaseNode, START } from './workflow/base_node.ts';
 export type { BaseNodeConfig } from './workflow/base_node.ts';
 export { DEFAULT_ROUTE, Edge, Graph, createGraphFromEdgeItems } from './workflow/graph.ts';
 export type { ChainElement, EdgeItem, NodeLike, RouteValue, RoutingMap } from './workflow/graph.ts';
+
+// 第 30 回: ノードを 1 つ動かす係（executeChildNode）。渡す箱（NodeContext）・出来事の通り道（AsyncQueue）・状態の控え（NodeState）と名前（NodeStatus）
+// 本物の入口は executeChildNode を出していない（使う人は ctx.runNode から入る）。控えを書く Workflow がまだ無いので、ここから出す
+export { NodeContext } from './workflow/node_context.ts';
+export type { NodeContextOptions } from './workflow/node_context.ts';
+export { executeChildNode } from './workflow/node_runner.ts';
+export type { ExecuteChildNodeParams, RunNodeOptions } from './workflow/node_runner.ts';
+export { createNodeState } from './workflow/node_state.ts';
+export type { NodeState } from './workflow/node_state.ts';
+export { NodeStatus } from './workflow/node_status.ts';
+export { InvocationAbortedError, NodeReportedError, NodeTimeoutError } from './workflow/errors.ts';
+export { AsyncQueue } from './utils/async_queue.ts';
+export { isEvent } from './events/event.ts';
+export type { NodeInfo, Route, RouteKey } from './events/event.ts';

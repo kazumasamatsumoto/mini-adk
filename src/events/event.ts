@@ -5,20 +5,34 @@
 // isFinalResponse（191〜207 行）・getFunctionCalls（212〜223 行）・populateClientFunctionCallId（237〜243 行）・
 // getFunctionResponses（248〜259 行）・createNewEventId（372〜387 行）。
 // 第 28 回: 中身の無い user の出来事を見分ける isContentlessUserEvent（267〜269 行）を足した。
+// 第 30 回: ワークフローのノードが使う項目 output・route・nodeInfo と、目印（isEvent。23・177・356〜364 行）を足した。
 import { randomUUID } from 'node:crypto';
 import type { FunctionCall, FunctionResponse } from '../genai_types.ts';
 import type { LlmResponse } from '../models/llm_response.ts';
 import { createEventActions } from './event_actions.ts';
 import type { EventActions } from './event_actions.ts';
 
+/** 第 30 回: createEvent が付ける目印。ノードが出したものが、出来事か、ただの値かを見分ける */
+const EVENT_SIGNATURE_SYMBOL = Symbol.for('google.adk.event');
+
+/** 第 30 回: 札。ノードが「どちらへ行くか」を言うときの値（グラフの RouteValue と同じ） */
+export type RouteKey = string | number | boolean;
+export type Route = RouteKey | RouteKey[];
+
+/** 第 30 回: どのノードが出した出来事か。path は「親.子」の形の道 */
+export interface NodeInfo {
+  path?: string;
+}
+
 /**
  * 出来事 1 つ。モデルの返事（LlmResponse）に、誰の・いつの・どの実行の出来事かと、「したこと」（actions）を足したもの。
  * 本物の Event も LlmResponse を継いでいる（interface Event extends LlmResponse）。
  *
- * 本物にあって、まだ作っていない項目: 印の記号（EVENT_SIGNATURE_SYMBOL と isEvent）・
- * ワークフロー用の output・route・nodeInfo・isolationScope。
+ * 本物にあって、まだ作っていない項目: ワークフロー用の isolationScope・nodeInfo の outputFor。
  */
 export interface Event extends LlmResponse {
+  readonly [EVENT_SIGNATURE_SYMBOL]?: true;
+
   /** 出来事の id。createEvent が英数字 8 文字で付ける */
   id: string;
 
@@ -39,6 +53,15 @@ export interface Event extends LlmResponse {
 
   /** 出来事の時刻（1970 年からのミリ秒。Date.now()） */
   timestamp: number;
+
+  /** 第 30 回: ノードの出力。文字とは限らない */
+  output?: unknown;
+
+  /** 第 30 回: ノードが出した札 */
+  route?: Route;
+
+  /** 第 30 回: どのノードの出来事か。ノードを動かす係が書く */
+  nodeInfo?: NodeInfo;
 }
 
 /** createEvent に渡すもの。どの項目も省ける。actions も一部だけでよい */
@@ -51,7 +74,7 @@ export interface CreateEventParams extends Omit<Partial<Event>, 'actions'> {
  * id が無ければ新しく作り、invocationId は空文字、actions は createEventActions で入れ物をそろえ、timestamp は今の時刻。
  */
 export function createEvent(params: CreateEventParams = {}): Event {
-  return {
+  const event: Event = {
     ...params,
     id: params.id || createNewEventId(),
     invocationId: params.invocationId || '',
@@ -61,6 +84,18 @@ export function createEvent(params: CreateEventParams = {}): Event {
     branch: params.branch,
     timestamp: params.timestamp || Date.now(),
   };
+  // 第 30 回: 目印。本物はふつうの項目として付ける（177 行）。mini-adk は、数え上げに出ない形で付け、前の回までの出来事の比べ方を変えない
+  return Object.defineProperty(event, EVENT_SIGNATURE_SYMBOL, { value: true });
+}
+
+/** 第 30 回: createEvent で作った出来事か。しまって取り出したもの（写し）には、目印が無い */
+export function isEvent(obj: unknown): obj is Event {
+  return (
+    typeof obj === 'object' &&
+    obj !== null &&
+    EVENT_SIGNATURE_SYMBOL in obj &&
+    obj[EVENT_SIGNATURE_SYMBOL] === true
+  );
 }
 
 /**
