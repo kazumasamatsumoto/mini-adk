@@ -2,11 +2,13 @@
 // 本物では adk-js/core/src/workflow/node_builders.ts の NODE_BUILDERS（50〜53 行）。
 //
 // エージェントを直す係は無い。エージェントは、もうノードだから（agents/base_agent.ts）。
-// 本物との違い: 道具（BaseTool）を ToolNode に直す係（32〜35 行）と、並べて動かす包み（PARALLEL_WORKER_FACTORY）は、まだ無い。
+// 第 32 回: 並べて動かす包みを作る PARALLEL_WORKER_FACTORY（59〜62 行）を足した。
+// 本物との違い: 道具（BaseTool）を ToolNode に直す係（32〜35 行）は、まだ無い。
 import type { NodeLike } from './graph.ts';
 import type { BaseNode } from './base_node.ts';
 import { FunctionNode } from './nodes/function_node.ts';
 import type { FunctionNodeHandler } from './nodes/function_node.ts';
+import { ParallelWorker } from './nodes/parallel_worker.ts';
 import type { BuildNodeOptions } from './utils/workflow_graph_utils.ts';
 
 /** 直せるかを見て（match）、直す（build） */
@@ -30,3 +32,6 @@ const FUNCTION_BUILDER: NodeBuilder = {
 
 /** 前から順に試し、はじめに合ったものを使う */
 export const NODE_BUILDERS: readonly NodeBuilder[] = [FUNCTION_BUILDER];
+
+/** 第 32 回: できたノードを、並べて動かす包みに入れる */
+export const PARALLEL_WORKER_FACTORY = (inner: BaseNode, options: { maxParallelWorkers?: number }): BaseNode => new ParallelWorker(inner, options);

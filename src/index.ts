@@ -199,14 +199,14 @@ export type { LoopAgentState } from './agents/loop_agent.ts';
 export { findEventByFunctionCallId, findMatchingFunctionCall } from './agents/functions.ts';
 
 // 第 29 回: ワークフローの形。ノード（BaseNode・START）と、辺（Edge）と、その表（Graph）。まだ動かせない（動かす係は、第 30 回から）
-// createGraphFromEdgeItems は、本物では Workflow の constructor だけが呼ぶ（入口からは出していない）。Workflow がまだ無いので、ここから出す
+// createGraphFromEdgeItems は、本物では Workflow の constructor だけが呼ぶ（入口からは出していない）。Workflow は第 32 回からなので、それまでの実行例のために、ここから出す
 export { BaseNode, START } from './workflow/base_node.ts';
 export type { BaseNodeConfig } from './workflow/base_node.ts';
 export { DEFAULT_ROUTE, Edge, Graph, createGraphFromEdgeItems } from './workflow/graph.ts';
 export type { ChainElement, EdgeItem, NodeLike, RouteValue, RoutingMap } from './workflow/graph.ts';
 
 // 第 30 回: ノードを 1 つ動かす係（executeChildNode）。渡す箱（NodeContext）・出来事の通り道（AsyncQueue）・状態の控え（NodeState）と名前（NodeStatus）
-// 本物の入口は executeChildNode を出していない（使う人は ctx.runNode から入る）。控えを書く Workflow がまだ無いので、ここから出す
+// 本物の入口は executeChildNode を出していない（使う人は ctx.runNode から入る）。控えを書く Workflow は第 32 回からなので、それまでの実行例のために、ここから出す
 export { NodeContext } from './workflow/node_context.ts';
 export type { NodeContextOptions } from './workflow/node_context.ts';
 export { executeChildNode } from './workflow/node_runner.ts';
@@ -226,3 +226,10 @@ export { node } from './workflow/node.ts';
 export type { NodeOptions } from './workflow/node.ts';
 export type { RunnableNode } from './workflow/graph.ts';
 export { NodeSchemaValidationError } from './workflow/errors.ts';
+
+// 第 32 回: グラフを回す Workflow。合流の JoinNode と、同じノードを列の数だけ並べて動かす ParallelWorker
+export { Workflow } from './workflow/workflow.ts';
+export type { WorkflowConfig } from './workflow/workflow.ts';
+export { JoinNode } from './workflow/nodes/join_node.ts';
+export { ParallelWorker } from './workflow/nodes/parallel_worker.ts';
+export type { ParallelWorkerConfig } from './workflow/nodes/parallel_worker.ts';

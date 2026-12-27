@@ -5,22 +5,33 @@
 // すること: 箱を作る → ノードの run を回す → 出来事を 1 つずつ見て、箱に控え、通り道へ流す → 箱を返す（失敗なら投げる）。
 // しないこと: 状態（NodeState.status）を書くこと。それは呼ぶ側の仕事。
 //
-// 本物との違い: やり直し（retryConfig。第 34 回）・枝（第 32 回）・ノードの前後のプラグイン・子の出力を親の出力にする useAsOutput・
+// 第 32 回: 枝（useSubBranch・overrideBranch）と、Workflow が渡す止める合図（abortSignal）を足した（本物の 157〜187 行）。
+// どちらも、子に渡す 1 回の実行の箱（InvocationContext）を写して入れる。どちらも替わらなければ、親のものをそのまま渡す。
+//
+// 本物との違い: やり直し（retryConfig。第 34 回）・ノードの前後のプラグイン・子の出力を親の出力にする useAsOutput・
 // 会話の範囲（isolationScope）・実行の記録（telemetry）・続きから動かすときのための入力の控え（第 34 回）は、まだ無い。
+import { InvocationContext } from '../agents/invocation_context.ts';
 import type { Event } from '../events/event.ts';
 import type { BaseNode } from './base_node.ts';
+import { createSubBranch } from './branch_path.ts';
 import { InvocationAbortedError, NodeReportedError, NodeTimeoutError } from './errors.ts';
 import { NodeContext } from './node_context.ts';
 import { createNodeState } from './node_state.ts';
 import type { NodeState } from './node_state.ts';
 import { NodeStatus } from './node_status.ts';
 
-/** ctx.runNode に渡せる設定（本物の 32〜60 行のうち、2 つ） */
+/** ctx.runNode に渡せる設定（本物の 32〜60 行のうち、5 つ） */
 export interface RunNodeOptions {
   /** 道と author に使う名前。省けば、ノードの名前 */
   nodeName?: string;
   /** 何回目の実行か。省けば、ノードの名前 */
   runId?: string;
+  /** 第 32 回: 自分だけの枝で動かすか */
+  useSubBranch?: boolean;
+  /** 第 32 回: 動かす枝を、じかに決める。useSubBranch より強い */
+  overrideBranch?: string;
+  /** 第 32 回: 道を、じかに決める */
+  overrideNodePath?: string;
 }
 
 export interface ExecuteChildNodeParams {
@@ -29,6 +40,8 @@ export interface ExecuteChildNodeParams {
   node: BaseNode;
   input: unknown;
   options?: RunNodeOptions;
+  /** 第 32 回: 止める合図。省けば、頼んだ側の実行のもの。Workflow が、兄弟を止めるために渡す */
+  abortSignal?: AbortSignal;
   /** 呼ぶ側が持っている、状態の控え */
   nodeState?: NodeState;
 }
@@ -36,11 +49,23 @@ export interface ExecuteChildNodeParams {
 export async function executeChildNode(params: ExecuteChildNodeParams): Promise<NodeContext> {
   const { parent, node, input, options = {} } = params;
   const nodeName = options.nodeName ?? node.name;
-  const nodePath = parent.nodePath ? `${parent.nodePath}.${nodeName}` : nodeName;
+  const nodePath = options.overrideNodePath ?? (parent.nodePath ? `${parent.nodePath}.${nodeName}` : nodeName);
   const runId = options.runId ?? nodeName;
 
+  let branch = parent.branch;
+  if (options.overrideBranch !== undefined) {
+    branch = options.overrideBranch;
+  } else if (options.useSubBranch) {
+    branch = createSubBranch(parent.branch, { name: nodeName, runId: options.runId });
+  }
+
+  const abortSignal = params.abortSignal ?? parent.invocationContext.abortSignal;
+  const unchanged = branch === parent.invocationContext.branch && abortSignal === parent.invocationContext.abortSignal;
+
   const child = new NodeContext({
-    invocationContext: parent.invocationContext,
+    invocationContext: unchanged
+      ? parent.invocationContext
+      : new InvocationContext({ ...parent.invocationContext, branch, abortSignal }),
     channel: parent.channel,
     nodePath,
     runId,

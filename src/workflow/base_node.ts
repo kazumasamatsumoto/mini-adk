@@ -6,6 +6,8 @@
 // 第 31 回: 入力と出力の形（inputSchema・outputSchema）と、それを確かめる validateInput（189〜202 行）・validateOutput（209〜222 行）を足した。
 // BaseAgent も BaseNode を継ぐようにした（本物の agents/base_agent.ts 99〜101 行）。
 //
+// 第 32 回: 合流のノードかを答える requiresAllPredecessors（135〜137 行）を足した。
+//
 // 本物との違い: 本物は、やり直し（retryConfig）・続きから動かすときの設定（rerunOnResume）なども持ち、
 // 人への頼み（RequestInput）も出来事に直す。使う回で足す。形に書けるのは、本物は Zod の v3・v4 と genai の Schema、mini-adk は Zod の v4 だけ。
 import type { z } from 'zod';
@@ -50,6 +52,11 @@ export abstract class BaseNode<TInput = unknown, TOutput = unknown> {
     this.timeout = config.timeout;
     this.inputSchema = config.inputSchema;
     this.outputSchema = config.outputSchema;
+  }
+
+  /** 第 32 回: 前のノードが全部終わるまで、動かさないでほしいか。JoinNode だけが true にする。読むのは Workflow */
+  get requiresAllPredecessors(): boolean {
+    return false;
   }
 
   /** グラフを確かめるときに、このノードから出ていく辺を渡して呼ぶ。つなぎ方に決まりのあるノードが上書きして、投げる */

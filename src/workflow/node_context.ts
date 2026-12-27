@@ -8,7 +8,7 @@
 // 第 31 回: runNode に、関数とエージェントもそのまま渡せるようにした。エージェントに渡す箱を返す getInvocationContext（252〜254 行）も足した。
 //
 // 本物との違い: runNode に、道具（BaseTool）は渡せない。
-// 番号を振り、続きから動かすときに前の結果を使う係（scheduler）・返事の控え（resumeInputs）・枝を分ける所・認証・
+// 番号を振り、続きから動かすときに前の結果を使う係（scheduler）・返事の控え（resumeInputs）・認証・
 // 書いてよい状態の決まり（stateSchema）・出来事をじかに流す emit は、まだ無い。
 import type { InvocationContext } from '../agents/invocation_context.ts';
 import type { Event } from '../events/event.ts';

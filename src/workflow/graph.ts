@@ -7,7 +7,7 @@
 //     [check, { under: order, [DEFAULT_ROUTE]: approve }], … check が出した札（route）で、行き先を分ける
 //   ]
 // それを Edge の列に直し（utils/graph_parser.ts）、ノードを集め、つなぎ方を確かめる（utils/graph_validation.ts）。
-// 動かすときは、ノードが 1 つ終わるたびに、getNextPendingNodes で「次はどこか」を引く。引く側（本物の workflow.ts 600 行）は、まだ無い。
+// 動かすときは、ノードが 1 つ終わるたびに、getNextPendingNodes で「次はどこか」を引く。引く側は、第 32 回の Workflow（本物の workflow.ts 600 行）。
 //
 // 第 31 回: 辺の列に、関数とエージェントも、そのまま書けるようにした。
 // 本物との違い: 本物は、道具（BaseTool）も書ける。

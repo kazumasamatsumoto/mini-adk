@@ -53,6 +53,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep29` | 第 29 回 ワークフローとは何か | 流れの中の 1 つの仕事 `BaseNode`（名前・説明・中身を書く場所 `runImpl`）と入口の `START`・次はどこかを表す `Edge`・ノードと辺の表 `Graph`（`getNextPendingNodes`・`validate`・`terminalNodeNames`）・使う人が書いた辺の列からグラフを作って確かめる `createGraphFromEdgeItems`・どの札にも合わないときの `DEFAULT_ROUTE`。**形だけで、ノードはまだ動かせない**（動かす係は第 30 回から） |
 | `ep30` | 第 30 回 ノードを動かす係 | ノードを 1 つ動かす `executeChildNode`（箱を作り、`BaseNode.run` を回し、出来事を箱に控えて流し、箱を返す）・ノード 1 回分の箱 `NodeContext`（`runNode`・`output`・`route`・`interruptIds`・`state`・`abortSignal`）・状態の控え `NodeState`・`createNodeState` と名前 `NodeStatus`・出来事の通り道 `AsyncQueue`（`pushAndWait`）・`BaseNode.run` と `timeout`・`NodeTimeoutError`・`NodeReportedError`・`InvocationAbortedError`・`Event` の `output`・`route`・`nodeInfo` と `isEvent`。**動かせるのは 1 つずつ。グラフを回す `Workflow` は、まだ無い** |
 | `ep31` | 第 31 回 関数とエージェントを、ノードにする | 関数をノードにする `FunctionNode`（値・約束・generator・`Content`・出来事を返せる。`ctx.state` に書いたものを、出来事に載せる）と、直す係の列 `NODE_BUILDERS`・入口 `node()`・エージェントもノード（`BaseAgent` が `BaseNode` を継ぐ。`runImpl`）・入力を user の発言にし、答えの文章を出力にする `runLlmAgentAsNode`・`LlmAgent` の `includeContents` と `getCurrentTurnContents`・入力と出力の形 `inputSchema`・`outputSchema` と `NodeSchemaValidationError`・辺の列と `ctx.runNode` に、関数とエージェントをそのまま書ける。**ノードを順に進める `Workflow` は、まだ無い** |
+| `ep32` | 第 32 回 枝分かれと合流 | グラフを回す `Workflow`（整理券のあるノードを全部始め、どれか 1 つが終わるたびに次を積む。`maxConcurrency`。1 つが失敗したら兄弟に合図する）・整理券 `Trigger`・合流の `JoinNode`（前の全員が終わってから 1 回だけ動く）・同じノードを列の数だけ並べて動かす `ParallelWorker` と `node(…, { parallelWorker: true })`・枝の名前 `BranchPath`・`createSubBranch`・`commonPrefixOf`・`RunNodeOptions` の `useSubBranch`・`overrideBranch`・`overrideNodePath`。**続きから動かすこと・失敗のやり直し・`Runner` にじかに渡すことは、まだできない** |
 
 第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
@@ -1475,10 +1476,67 @@ createGraphFromEdgeItems([['START', total, writer, sign]]);  // 関数もエー�
 
 本物との違い:
 
-- `Workflow` がまだ無いので、実行例では `runInOrder` が、一本道のグラフだけを順に進めます（枝分かれと合流は第 32 回）。
-- 道具（`BaseTool`）を直す `ToolNode`、並べて動かす `parallelWorker`、関数の前に利用者の許可を取る `authConfig` は、ありません。
+- この回の時点では `Workflow` がまだ無いので、実行例では `runInOrder` が、一本道のグラフだけを順に進めます（枝分かれと合流は第 32 回）。
+- 道具（`BaseTool`）を直す `ToolNode`、並べて動かす `parallelWorker`（第 32 回で足した）、関数の前に利用者の許可を取る `authConfig` は、ありません。
 - `LlmAgent` の `mode: 'task'`（`finish_task` を呼ぶまで続ける）と、指示文に前のノードの出力を埋める印（`workflowInstructionScope`）は、ありません。
 - 本物は、`LlmAgent` の `outputSchema` をモデルにも渡して、その形で答えさせます。mini-adk は、答えを JSON として読み、形を確かめるだけです。
+
+### 第 32 回 枝分かれと合流（`ep32`）
+
+並べて動かした答えがそろうまで、誰が待っているのか。
+
+```ts
+new Workflow({ name: 'buy', edges: [['START', [shopA, shopB, shopC], compare]] });       // compare は 3 回動く
+new Workflow({ name: 'buy', edges: [['START', [shopA, shopB, shopC], join, compare]] }); // compare は 1 回。{ shopA: …, shopB: …, shopC: … } が届く
+```
+
+待っているのは `JoinNode` ではなく、`Workflow` です。`JoinNode` は「前の全員を待ってほしい」という印を出すだけで、そろうまで動きません。
+
+グラフが回る道（行は本物の `core/src/workflow/`）:
+
+1. **始める**: `workflow.ts` 260 行の `seedStartTriggers`（321 行）。START の先のノードごとに、整理券（`Trigger`）を積む。2 つ以上あれば、枝を分ける印を付ける（325 行）。
+2. **全部始める**: 342 行の `scheduleReadyNodes`（395 行）。整理券のあるノードを、待たずに次々と始め、約束を `loop.pending` に置く（545 行）。同じノードが動いている間は、次の整理券を取らない（397 行）。
+3. **1 つ終わるのを待つ**: 348 行の `Promise.race`。いちばん先に終わった 1 つだけを受け取り、`handleCompletion`（550 行）へ。
+4. **次を選ぶ**: 600 行の `getNextPendingNodes`（`graph.ts` 153 行）。ノードの出した札（`route`）で、次のノードの名前が決まる。
+5. **ふつうのノードなら**: 615 行の `pushTrigger`。すぐ整理券を積む。だから、3 つから来れば 3 回動く。
+6. **合流なら**: 612 行で「届いた」と印を付け、613 行の `bufferBarrierTrigger`（632 行）。前の全員が届いて、終わっているか（641〜644 行）。まだなら戻る（646 行）。そろったら、名前ごとに出力を集め（664〜667 行）、整理券を 1 枚だけ積む（672 行）。
+7. **2 に戻る**。動いているものが無くなったら終わり（344 行）、終わりのノードの出力を、自分の出力にする（`finalize` 726 行）。
+
+並べ方は 2 つ:
+
+| | 枝分かれ（`['START', [a, b, c], join]`） | `ParallelWorker` |
+|---|---|---|
+| 並べるもの | 違うノード | 同じノード |
+| 入力 | 全員に同じもの | 列の 1 つずつ |
+| いくつ | 書いた数 | 列の長さ。動かすまで分からなくてよい |
+| 同時に動く数 | 全部（`maxConcurrency` で絞る） | 8（`maxParallelWorkers` で変える） |
+| 待つ係 | `Workflow` | `ParallelWorker` の `Promise.all` |
+| 結果 | `{ 名前: 出力 }` | 列（入力の並びのまま） |
+
+- **合流に来ないノードがあると、合流は動きません。** 札で別の道へ行った場合です。エラーにもならず、`Workflow` は出力の無いまま終わります（`npm run ep32 -- skip`）。
+- **出力が無くても、終われば「そろった」に数えます。** その名前の値は `undefined` です。
+- **終わりのノードで出力を残してよいのは、1 つだけ。** 2 つ以上あると `Workflow` が投げます。合流させるか、出力を残さないようにします。
+- **枝**: 並べたノードは、`shopA@1` のような自分だけの枝で動きます。エージェントに渡す会話を選ぶとき、隣の枝の発言は外れます。`ctx.runNode` を `Promise.all` で自分で並べるときは、`useSubBranch: true` を付けないと、エージェントが隣の入力を読みます（`npm run ep32 -- agents`）。
+- **失敗**: 1 つが投げると、動いている兄弟の `ctx.abortSignal` に合図が届きます。止まるかどうかは、そのノードしだい。全員が終わってから、もとのエラーを投げます。
+
+| ファイル | 中身 | 本物であたる所（`core/src/workflow/`） |
+|---|---|---|
+| `src/workflow/workflow.ts` | グラフを回す `Workflow` | `workflow.ts` |
+| `src/workflow/trigger.ts` | 整理券 | `trigger.ts` |
+| `src/workflow/nodes/join_node.ts` | 合流 | 同じ名前のファイル |
+| `src/workflow/nodes/parallel_worker.ts` | 列の数だけ動かす | 同じ名前のファイル |
+| `src/workflow/branch_path.ts` | 枝の名前 | `branch_path.ts` |
+| `src/workflow/node_runner.ts` | 枝と、止める合図を、子に渡す | `node_runner.ts` 157〜187 行 |
+| `src/workflow/base_node.ts` | `requiresAllPredecessors` | `base_node.ts` 135〜137 行 |
+| `src/workflow/node_builders.ts`・`utils/workflow_graph_utils.ts` | `parallelWorker` の包み | `node_builders.ts` 59〜62 行・`workflow_graph_utils.ts` 97〜126 行 |
+| `examples/ep32.ts` | 実行例（`npm run ep32 -- naive`・`join`・`route 25000`・`route 40000`・`skip`・`branch`・`worker`・`pool`・`agents`・`fail`） | — |
+| `test/ep32_fan_out_join.test.ts` | 上の動きのテスト 46 個 | `core/test/workflow/workflow_test.ts`・`routing_test.ts`・`join_node_test.ts`・`parallel_test.ts`・`parallel_worker_test.ts`・`branch_path_test.ts`・`workflow_advanced_test.ts` の同じ場合に合わせた |
+
+本物との違い:
+
+- 待ちに入ったノードがあれば、その id を返して止まるだけです。続きから動かす所（`utils/rehydration_utils.ts`）と、失敗のやり直し（`retryConfig`）は、ありません。
+- グラフの代わりに関数で書く `dynamicEntry`、出力が出るまで待つ `waitForOutput`、失敗を出来事にして流す所（`reportNodeError`）は、ありません。
+- 本物は `Runner` に `Workflow` をじかに渡せます（`run_node_as_invocation.ts`）。mini-adk はまだなので、実行例の `run` が代わりをします。
 
 ## 使い方
 
@@ -1517,6 +1575,7 @@ $ npm run ep28 -- team      # 第 28 回の実行例（続きから動かす。r
 $ npm run ep29 -- graph     # 第 29 回の実行例（ワークフローの形。delegate・next・paths・check・loop も claude を呼ばない。delegate claude は 2〜4 回起動する）
 $ npm run ep30 -- done      # 第 30 回の実行例（ノードを 1 つ動かす。wait・throw・report・recover・slow・value・order・child も、どれも claude を呼ばない）
 $ npm run ep31 -- chain     # 第 31 回の実行例（関数とエージェントをノードにする。graph・returns・state・session・history・team・child・schema も claude を呼ばない。claude は 1 回起動する）
+$ npm run ep32 -- join      # 第 32 回の実行例（枝分かれと合流。naive・route 25000・route 40000・skip・branch・worker・pool・agents・fail も、どれも claude を呼ばない）
 ```
 
 ## 作り
@@ -1534,7 +1593,7 @@ $ npm run ep31 -- chain     # 第 31 回の実行例（関数とエージェン�
 - `src/utils/` … 小さな道具の関数（枝を比べる `isSegmentPrefix`。第 15 回から。細切れを束ねる `StreamingResponseAggregator`。第 17 回から。エージェントのファイルを読む `AgentFile` と、ファイルの読み書き。第 18 回から。記録を書く先 `logger`。第 23 回から。出来事の通り道 `AsyncQueue`。第 30 回から）。
 - `src/runner/` … 全部をつなぐ係（`Runner`・`InMemoryRunner`。第 10 回から）。`src/errors/` … エラーのクラス（第 10 回から）。
 - `src/plugins/` … プラグインの形（`BasePlugin`。第 21 回から）と、登録したプラグインを順に呼ぶ `PluginManager`（第 22 回から）。ログを取る `LoggingPlugin`（第 23 回から）。失敗した道具をやり直させる `ReflectAndRetryToolPlugin`（第 24 回から）。全部のエージェントに同じ指示を足す `GlobalInstructionPlugin`（第 25 回から）。
-- `src/workflow/` … ワークフロー。ノードの土台 `BaseNode` と、辺の表 `Graph`（第 29 回から）。ノードを 1 つ動かす `executeChildNode` と、渡す箱 `NodeContext`（第 30 回から）。関数のノード `FunctionNode` と、エージェントをノードとして動かす `runLlmAgentAsNode`（第 31 回から）。
+- `src/workflow/` … ワークフロー。ノードの土台 `BaseNode` と、辺の表 `Graph`（第 29 回から）。ノードを 1 つ動かす `executeChildNode` と、渡す箱 `NodeContext`（第 30 回から）。関数のノード `FunctionNode` と、エージェントをノードとして動かす `runLlmAgentAsNode`（第 31 回から）。グラフを回す `Workflow` と、合流の `JoinNode`、列の数だけ動かす `ParallelWorker`（第 32 回から）。
 - `src/apps/` … 実行の設定。答えを待つ間は止まり、返事で続きから動く `ResumabilityConfig`（第 27 回・第 28 回）。
 - `src/cli_entrypoint.ts` と `src/cli/` … 端末から動かす `run` コマンド（第 18 回から）。
 - `tsconfig.json` の `"types": ["node"]` … 第 3 回から `node:child_process` を使うため（第 6 回から `spawn`）。

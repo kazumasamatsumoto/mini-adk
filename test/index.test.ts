@@ -3,7 +3,7 @@ import * as miniAdk from '../src/index.ts';
 
 // 入口（src/index.ts）から出しているものを確かめる。回が進むごとに、ここに名前が増える。
 // 型（Content・Part・LlmRequest・LlmResponse・RunCommand など）は実行時には残らないので、ここには出てこない。
-test('入口から出しているクラスと関数（第 31 回の時点）', () => {
+test('入口から出しているクラスと関数（第 32 回の時点）', () => {
   expect(Object.keys(miniAdk).sort()).toEqual([
     'AF_FUNCTION_CALL_ID_PREFIX',
     'AGENT_TRANSFER_LLM_REQUEST_PROCESSOR',
@@ -34,6 +34,7 @@ test('入口から出しているクラスと関数（第 31 回の時点）', (
     'InMemorySessionService',
     'InvocationAbortedError',
     'InvocationContext',
+    'JoinNode',
     'LlmAgent',
     'LlmCallsLimitExceededError',
     'LogLevel',
@@ -46,6 +47,7 @@ test('入口から出しているクラスと関数（第 31 回の時点）', (
     'NodeStatus',
     'NodeTimeoutError',
     'ParallelAgent',
+    'ParallelWorker',
     'PauseTracker',
     'PluginManager',
     'REFLECT_AND_RETRY_RESPONSE_TYPE',
@@ -62,6 +64,7 @@ test('入口から出しているクラスと関数（第 31 回の時点）', (
     'StreamingResponseAggregator',
     'ToolContext',
     'TrackingScope',
+    'Workflow',
     'appendInstructions',
     'buildClaudeArgs',
     'buildClaudeStreamArgs',
