@@ -62,6 +62,7 @@ Google の Agent Development Kit（ADK、TypeScript 版 [`@google/adk`](https://
 | `ep38` | 第 38 回 呼ぶ側を作る | 遠くのエージェントを、サブエージェントと同じ形（`BaseAgent`）で使う `RemoteA2AAgent`・まだ見せていない出来事を選ぶ `toMissingRemoteSessionParts` と `presentAsUserMessage`・人の返事を待っている仕事に届ける `getUserFunctionCallAt`・控えを付ける `A2ARemoteAgentRunProcessor`・名刺を取ってきて確かめる `resolveAgentCard`・送る係 `Client`（`fetch` だけ）・時間切れの `fetchWithTimeout`・出来事の `customMetadata` |
 | `ep39` | 第 39 回 2 つのエージェントをつないで動かす | 新しい部品は無し（`src/` は `ep38` と同じ）。頼む側と受ける側を、別々のプロセスで動かす実行例 `examples/ep39.ts`（プロセス A）・`examples/ep39_shop.ts`（プロセス B。A が起こす）と、流れた文字をそのまま控える中継 `startTap`・プロセスを起こす `startShop`（`examples/ep39_parts.ts`） |
 | `ep40` | 第 40 回 ライブ（概要） | 新しい部品は無し（`src/` は `ep39` と同じ）。ライブ（声や映像のやりとり。本物の `Runner.runLive`）は、読むだけで、作っていない。ふつうの質問と何が違うのか・作らない理由・もし作るなら足す所を、下の「第 40 回」に書いた |
+| `ep41` | 第 41 回 続編のまとめ | 新しい部品は無し（`src/` は `ep39` と同じ）。第 21〜39 回の部品を、1 つの実行に全部つないだ実行例とテスト。本物との大きさの比べと、まだ作っていないもの（MCP・Artifacts・Memory・Skills・Planner など）を、下の「第 41 回」に書いた |
 
 第 19 回までで、1 回の質問が通る道はひととおりできています。第 20 回からは続編で、そこで作らなかったものを足していきます（まだ作っていないものは、下の「第 20 回」の表に予定として書いてあります）。
 
@@ -1960,6 +1961,63 @@ const desk = new LlmAgent({ name: 'desk', model, subAgents: [shop] }); // 手元
 | モデルの口 `connect` と、接続 `BaseLlmConnection` | `src/models/base_llm.ts`（`generateContentAsync` 26 のとなり） | `models/base_llm.ts` 79・`models/base_llm_connection.ts` 14 |
 | 送る係と、受け取る係 | `src/agents/llm_agent.ts` | `agents/llm_agent.ts` 2082・2201 |
 
+### 第 41 回 続編のまとめ（`ep41`）
+
+部品を全部つなぐと、1 回の質問は、どこを通るのか。
+
+**新しい部品は足していません（`src/` は `ep39` と同じ）。** 第 21〜39 回で作ったものを、`examples/ep41.ts` で 1 つの `Runner` につなぎました。
+行の番号は、本物が v2.6.0（3e23741）の `core/src`、mini-adk がこのタグの `src` のものです。
+
+```text
+質問 → [在庫の係・予算の係] → 合流 → 課長に聞く（止まる）
+課長の返事 → 札で分かれる → 支払いの係が経理に申請（止まる）／ 断られたら、見送る
+経理の返事 → 注文（1 回目は失敗し、やり直す） → 部署の数だけ知らせる
+```
+
+| 部品 | この実行の中で、していること | 本物で、効く所 |
+|---|---|---|
+| `GlobalInstructionPlugin`・`LoggingPlugin`・自作のプラグイン | どの係がモデルを呼ぶときにも、割り込む | `agents/llm_agent.ts` 3251 → `plugins/plugin_manager.ts` の `runBeforeModelCallback` 532 |
+| `ReflectAndRetryToolPlugin` | 予算の道具が投げた失敗を、やり直しの手紙にして、モデルに返す | `agents/functions.ts` 662 → `plugins/reflect_retry_tool_plugin.ts` の `onToolErrorCallback` 327 |
+| `Workflow`・`JoinNode`・`ParallelWorker`・`RetryConfig` | 順番・合流・札の分かれ道・やり直し | `runner/runner.ts` の `runRoot` 1167 → `workflow/run_node_as_invocation.ts` 51 → `workflow/workflow.ts` の `runLoop` 336 |
+| `RequestInput`・`LongRunningFunctionTool` | 人の返事を待って止まる。返事は、次の `runAsync` で渡す | 続き: `workflow/workflow.ts` 245 `reconstructNodeRuns`（出来事から、終わったノードの控えを組み立て直す） |
+| `AgentTool`・`RemoteA2AAgent`・`toA2a` | 在庫の係の道具が、別のプロセスの店に聞く | `tools/agent_tool.ts` 329 → `agents/base_agent.ts` 349 → `a2a/a2a_remote_agent.ts` 312・483 → 向こうの `a2a/agent_executor.ts` 113・199 → 向こうの `Runner.runAsync` |
+
+1 つの流れに入れられなかったもの:
+
+- **`SequentialAgent` の続き。** `Runner` に渡す根は 1 つなので、ワークフローの根とは分けて、`npm run ep41 -- agents` で動かします。続きの覚え方も違います。
+- **`ResumabilityConfig` が効くのは、エージェントの側です。** ワークフローは、これが無くても（`npm run ep41 -- all off`）続きから動きます。出来事から組み立て直すからです。`SequentialAgent` は、これが無いと（`npm run ep41 -- agents off`）、返事を待たずに 2 人目まで進み、返事が来ても 2 人目は動きません。
+- **ライブ**は、作っていません（第 40 回）。
+
+プラグインが効くのは、渡した `Runner` の中だけです。`AgentTool` は、子の `Runner` にも同じプラグインを渡します（本物は `tools/agent_tool.ts` 298〜299）。別のプロセスの店は、自分の `Runner` で動くので、こちらのプラグインは届きません。
+
+大きさ（`find … -name '*.ts'` のファイルの数と、`wc -l` の行数。どちらも、テストは `src` の外にあるので、入っていない）:
+
+| | 本物 `core/src`（v2.6.0） | mini-adk `src`（`ep19`） | mini-adk `src`（`ep41`） |
+|---|---|---|---|
+| ファイル | 402 個 | 44 個 | 101 個 |
+| 行（空行とコメントを含む） | 114,984 行 | 5,042 行 | 13,091 行 |
+| 行（空行と、コメントだけの行を除く） | 80,430 行 | 3,370 行 | 9,400 行 |
+
+ファイルの名前と置き場所が本物と同じものは、101 個のうち 87 個。その 87 個は、本物では 33,672 行、mini-adk では 11,402 行です。
+
+まだ作っていないもの（どれも本物にあります。mini-adk にはありません）:
+
+| 作っていないもの | 何をするか | 本物で、呼ぶ所 → 入る所 |
+|---|---|---|
+| 道具の束と MCP | 別に動く MCP サーバーの道具を、エージェントの道具にする | `agents/llm_agent.ts` の `convertToolUnionToTools` → `tools/base_toolset.ts` の `getToolsWithPrefix` → `tools/mcp/mcp_toolset.ts` の `getTools`。動かすのは `tools/mcp/mcp_tool.ts` の `runAsyncImpl` |
+| Artifacts | ファイルを、名前と版の番号でしまう | `agents/context.ts` の `saveArtifact` → `artifacts/in_memory_artifact_service.ts` の `saveArtifact` |
+| Memory | 別の会話で話したことを、探す | `tools/load_memory_tool.ts` → `agents/context.ts` の `searchMemory` → `memory/in_memory_memory_service.ts` の `searchMemory` |
+| Skills | 手順書の一覧だけを先に見せ、要るときに中身を読ませる | `tools/skill/skill_toolset.ts` → `tools/skill/load_skill_tool.ts` の `runAsync` |
+| Planner | 答える前に計画を書かせる指示を足し、返事から計画の部分を分ける | `agents/llm_agent.ts` の `requestProcessors` → `agents/processors/nl_planning_processor.ts` → `planners/plan_re_act_planner.ts` |
+| ほか | 認証と確認（`auth/`・`tools/tool_confirmation.ts`）、履歴の圧縮（`apps/compaction.ts`・`context/`）、コードの実行（`code_executors/`）、実行の記録（`telemetry/`）、ライブ（`Runner.runLive`） | |
+
+本物との違いで、気をつけること: 本物の `LlmAgent` は、ノードの設定 `rerunOnResume` を省くと `true` です（`agents/llm_agent.ts` 1147）。mini-adk の `LlmAgent` は、省くと `false` です。実行例では、どちらでも読み間違えないように、`rerunOnResume: false` と書いています。
+
+| ファイル | 中身 |
+|---|---|
+| `examples/ep41.ts` | 実行例（`npm run ep41 -- all`・`no`・`agents`・`claude`。`all` と `agents` は、後ろに `off` を付けると `ResumabilityConfig` を外す） |
+| `test/ep41_whole.test.ts` | 上の動きのテスト 12 個（`claude` は呼ばない。実行例を、本当に 2 つのプロセスで動かして確かめる） |
+
 ## 使い方
 
 Node.js 24 で確かめています。
@@ -2005,6 +2063,7 @@ $ npm run ep36 -- once      # 第 36 回の実行例（頼みを HTTP で受け�
 $ npm run ep37 -- parts     # 第 37 回の実行例（ADK と A2A の形を行き来させる。trip・wait は 127.0.0.1 のサーバーを通す。other・lost も、どれも claude を呼ばない）
 $ npm run ep38 -- swap      # 第 38 回の実行例（遠くのエージェントを呼ぶ。サーバーは 127.0.0.1。team・card・diff・wait・down も claude を呼ばない。claude は 3 回くらい起動する）
 $ npm run ep39 -- wire      # 第 39 回の実行例（2 つのプロセスの 1 往復。B は 127.0.0.1 で待ち、終わったら止める。ask・trace・talk・restart・team も claude を呼ばない。claude は 3 回くらい起動する）
+$ npm run ep41 -- all       # 第 41 回の実行例（続編の部品を全部つなぐ。店は 127.0.0.1 の別のプロセスで、終わったら止める。no・agents・agents off・all off も claude を呼ばない。claude は 8 回くらい起動する）
 ```
 
 ## 作り

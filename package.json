@@ -48,7 +48,8 @@
     "ep36": "node examples/ep36.ts",
     "ep37": "node examples/ep37.ts",
     "ep38": "node examples/ep38.ts",
-    "ep39": "node examples/ep39.ts"
+    "ep39": "node examples/ep39.ts",
+    "ep41": "node examples/ep41.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"
