@@ -50,7 +50,7 @@ export function isAgentCardBuilder(obj: unknown): obj is AgentCardBuilder {
   );
 }
 
-function isRunnableRoot(value: unknown): value is RunnableRoot {
+export function isRunnableRoot(value: unknown): value is RunnableRoot {
   return isBaseAgent(value) || isWorkflow(value);
 }
 

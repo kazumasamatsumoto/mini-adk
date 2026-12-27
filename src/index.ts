@@ -254,3 +254,19 @@ export { AGENT_CARD_PATH } from './a2a/types.ts';
 export type { AgentCapabilities, AgentCard, AgentInterface, AgentProvider, AgentSkill } from './a2a/types.ts';
 export { AgentCardBuilder, buildAgentSkills, getA2AAgentCard, isAgentCardBuilder } from './a2a/agent_card.ts';
 export type { AgentCardBuilderOptions, GetA2AAgentCardOptions } from './a2a/agent_card.ts';
+
+// 第 36 回: A2A で頼みを受ける側。エージェントをサーバーにする toA2a と、届いた頼みを Runner に渡す A2AAgentExecutor
+// 本物の入口も toA2a と A2AAgentExecutor を出している。受付（DefaultRequestHandler など）は、本物では @a2a-js/sdk のもの。テストのために、ここから出す
+export { toA2a } from './a2a/agent_to_a2a.ts';
+export type { ToA2aOptions } from './a2a/agent_to_a2a.ts';
+export { A2AAgentExecutor } from './a2a/agent_executor.ts';
+export type { AgentExecutorConfig } from './a2a/agent_executor.ts';
+export { createExecutorContext } from './a2a/executor_context.ts';
+export type { ExecutorContext } from './a2a/executor_context.ts';
+export { TaskState } from './a2a/a2a_event.ts';
+export type { A2AEvent } from './a2a/a2a_event.ts';
+export { DefaultRequestHandler, InMemoryTaskStore } from './a2a/server/default_request_handler.ts';
+export type { AgentExecutor, ExecutionEventBus, RequestContext, TaskStore } from './a2a/server/default_request_handler.ts';
+export { JsonRpcTransportHandler } from './a2a/server/json_rpc_transport_handler.ts';
+export { A2AError } from './a2a/server/a2a_error.ts';
+export type { Artifact, JSONRPCResponse, Message, Part as A2APart, Task, TaskArtifactUpdateEvent, TaskStatus, TaskStatusUpdateEvent } from './a2a/types.ts';

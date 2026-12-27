@@ -64,3 +64,77 @@ export interface AgentProvider {
   organization: string;
   url: string;
 }
+
+// ---- 第 36 回: やりとりの形（仕様の 6 章と 7.1）。頼む側が送るのは Message、受ける側が返すのは Task。
+// 本物では、これも @a2a-js/sdk の型。使う項目だけを書いた。
+
+/** 頼みや答えの、中身 1 つ。今あつかうのは文章だけ（ファイルとデータは第 37 回） */
+export interface TextPart {
+  kind: 'text';
+  text: string;
+}
+export type Part = TextPart | { kind: 'file' | 'data' };
+
+/** 発言 1 つ。user は頼む側、agent は受ける側 */
+export interface Message {
+  kind?: 'message';
+  role: 'user' | 'agent';
+  parts: Part[];
+  /** 発言の番号。送る側が付ける */
+  messageId: string;
+  /** 会話の番号。受ける側が決める。続きを話すときに、同じものを付けて送る */
+  contextId?: string;
+  /** 仕事の番号。止まっている仕事の続きを頼むときに付ける */
+  taskId?: string;
+}
+
+/** 仕事の、今の様子 */
+export interface TaskStatus {
+  /** submitted・working・completed・failed・input-required など（a2a_event.ts の TaskState） */
+  state: string;
+  message?: Message;
+  timestamp?: string;
+}
+
+/** 仕事でできたもの。エージェントの答えは、ここに入る */
+export interface Artifact {
+  artifactId: string;
+  parts: Part[];
+}
+
+/** 仕事 1 つ。1 回の頼みにつき、受ける側が 1 つ作る */
+export interface Task {
+  kind: 'task';
+  id: string;
+  contextId: string;
+  status: TaskStatus;
+  history?: Message[];
+  artifacts?: Artifact[];
+}
+
+/** 知らせ: 仕事の様子が変わった。final なら、これで終わり */
+export interface TaskStatusUpdateEvent {
+  kind: 'status-update';
+  taskId: string;
+  contextId: string;
+  status: TaskStatus;
+  final: boolean;
+}
+
+/** 知らせ: できたものが 1 つ増えた */
+export interface TaskArtifactUpdateEvent {
+  kind: 'artifact-update';
+  taskId: string;
+  contextId: string;
+  artifact: Artifact;
+}
+
+/** message/send に渡すもの（仕様の 7.1.1） */
+export interface MessageSendParams {
+  message: Message;
+}
+
+/** 返す封筒（JSON-RPC 2.0）。result か error の、どちらか片方が入る。id は、届いた封筒と同じ */
+export type JSONRPCResponse =
+  | { jsonrpc: '2.0'; id: string | number | null; result: unknown }
+  | { jsonrpc: '2.0'; id: string | number | null; error: { code: number; message: string } };

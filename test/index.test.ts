@@ -3,8 +3,10 @@ import * as miniAdk from '../src/index.ts';
 
 // 入口（src/index.ts）から出しているものを確かめる。回が進むごとに、ここに名前が増える。
 // 型（Content・Part・LlmRequest・LlmResponse・RunCommand など）は実行時には残らないので、ここには出てこない。
-test('入口から出しているクラスと関数（第 35 回の時点）', () => {
+test('入口から出しているクラスと関数（第 36 回の時点）', () => {
   expect(Object.keys(miniAdk).sort()).toEqual([
+    'A2AAgentExecutor',
+    'A2AError',
     'AF_FUNCTION_CALL_ID_PREFIX',
     'AGENT_CARD_PATH',
     'AGENT_TRANSFER_LLM_REQUEST_PROCESSOR',
@@ -23,6 +25,7 @@ test('入口から出しているクラスと関数（第 35 回の時点）', (
     'ClaudeCliLlm',
     'Context',
     'DEFAULT_ROUTE',
+    'DefaultRequestHandler',
     'EXIT_LOOP',
     'Edge',
     'ExitLoopTool',
@@ -34,9 +37,11 @@ test('入口から出しているクラスと関数（第 35 回の時点）', (
     'INTERNAL_STATE_PREFIX',
     'InMemoryRunner',
     'InMemorySessionService',
+    'InMemoryTaskStore',
     'InvocationAbortedError',
     'InvocationContext',
     'JoinNode',
+    'JsonRpcTransportHandler',
     'LlmAgent',
     'LlmCallsLimitExceededError',
     'LogLevel',
@@ -66,6 +71,7 @@ test('入口から出しているクラスと関数（第 35 回の時点）', (
     'State',
     'StreamingMode',
     'StreamingResponseAggregator',
+    'TaskState',
     'ToolContext',
     'TrackingScope',
     'Workflow',
@@ -82,6 +88,7 @@ test('入口から出しているクラスと関数（第 35 回の時点）', (
     'createBaseAgentState',
     'createEvent',
     'createEventActions',
+    'createExecutorContext',
     'createGraphFromEdgeItems',
     'createLoopAgentState',
     'createNewEventId',
@@ -144,6 +151,7 @@ test('入口から出しているクラスと関数（第 35 回の時点）', (
     'setLogLevel',
     'setLogger',
     'streamCommand',
+    'toA2a',
     'toJsonSchema',
     'toLlmResponse',
     'toStreamResponse',
